@@ -56,22 +56,6 @@ def test_insert_email_and_search():
         session.add(email)
         session.commit()
 
-        session.execute(
-            text(
-                "INSERT INTO email_fts(rowid, subject, sender, recipients, body_text, body_html) "
-                "VALUES (:rowid, :subject, :sender, :recipients, :body_text, :body_html)"
-            ),
-            {
-                "rowid": email.id,
-                "subject": email.subject,
-                "sender": email.sender,
-                "recipients": email.recipients,
-                "body_text": email.body_text,
-                "body_html": email.body_html,
-            },
-        )
-        session.commit()
-
         result = session.execute(
             text(
                 "SELECT e.id, e.subject FROM emails e "

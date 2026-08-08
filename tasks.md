@@ -14,14 +14,14 @@
 - [x] Verify container build and hot-reloading setup
 
 ## Phase 2: Database & Storage Layer
-- [ ] Set up SQLAlchemy (or SQLModel) with SQLite database connection
-- [ ] Implement database models:
-  - [ ] `Email` model
-  - [ ] `Attachment` model
-  - [ ] `Tag` model (Many-to-Many with `Email`)
-- [ ] Enable SQLite FTS5 extension for full-text search indexing on `body_text` and `extracted_text`
-- [ ] Create folder initialization script for `/archive` subdirectories (`/emails/YYYY/MM`, `/attachments`, `/thumbnails`, `/ocr`, `/database`, `/logs`, `/backups`)
-- [ ] Implement explicit file-system checks to ensure the application will never overwrite existing files in the `/archive` directory
+- [x] Set up SQLAlchemy (or SQLModel) with SQLite database connection
+- [x] Implement database models:
+  - [x] `Email` model
+  - [x] `Attachment` model
+  - [x] `Tag` model (Many-to-Many with `Email`)
+- [x] Enable SQLite FTS5 extension for full-text search indexing on `body_text` and `extracted_text`
+- [x] Create folder initialization script for `/archive` subdirectories (`/emails/YYYY/MM`, `/attachments`, `/thumbnails`, `/ocr`, `/database`, `/logs`, `/backups`)
+- [x] Implement explicit file-system checks to ensure the application will never overwrite existing files in the `/archive` directory
 
 ## Phase 3: IMAP Ingestion & Parsing Engine
 - [x] Build IMAP connection client (using standard Gmail App Passwords)
@@ -44,14 +44,14 @@
 - [x] Set up APScheduler background job to run sync + pipeline automatically
 
 ## Phase 5: FastAPI REST API
-- [ ] `GET /emails`: Paginated list of emails with search & filter params
-- [ ] `GET /emails/{id}`: Detailed email view with parsed body & attachments
-- [ ] `GET /attachments/{id}`: Download/stream attachment file
-- [ ] `GET /search`: Unified FTS5 search endpoint across subject, body, OCR text, filenames
-- [ ] `POST /sync` & `GET /sync/status`: Manual trigger and progress monitoring for IMAP sync
-- [ ] `GET /stats`: Archive metrics (total count, storage used, sync status)
-- [ ] `GET /tags` & `POST /tags`: Management of tags
-- [ ] `POST /backup`: Trigger encrypted database and archive backup
+- [x] `GET /emails`: Paginated list of emails with search & filter params
+- [x] `GET /emails/{id}`: Detailed email view with parsed body & attachments
+- [x] `GET /attachments/{id}`: Download/stream attachment file
+- [x] `GET /search`: Unified FTS5 search endpoint across subject, body, OCR text, filenames
+- [x] `POST /sync` & `GET /sync/status`: Manual trigger and progress monitoring for IMAP sync
+- [x] `GET /stats`: Archive metrics (total count, storage used, sync status)
+- [x] `GET /tags` & `POST /tags`: Management of tags
+- [x] `POST /backup`: Trigger encrypted database and archive backup
 
 ## Phase 6: Vue 3 + TypeScript Frontend
 - [ ] Set up Vue 3 + Vite + Tailwind CSS + Pinia project structure

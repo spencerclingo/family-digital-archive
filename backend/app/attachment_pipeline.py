@@ -5,9 +5,21 @@ import logging
 from email.message import EmailMessage
 from pathlib import Path
 
-import pytesseract
-from PIL import Image
-from pdf2image import convert_from_path
+try:
+    import pytesseract
+except ImportError:  # pragma: no cover
+    pytesseract = None
+
+try:
+    from PIL import Image
+except ImportError:  # pragma: no cover
+    Image = None
+
+try:
+    from pdf2image import convert_from_path
+except ImportError:  # pragma: no cover
+    convert_from_path = None
+
 from sqlalchemy.orm import Session
 
 from .config import ARCHIVE_DIR
@@ -17,7 +29,7 @@ from .storage import compute_sha256, ensure_safe_path, safe_write_bytes
 
 try:
     import rawpy
-except ImportError:  # pragma: no cover
+except Exception:  # pragma: no cover
     rawpy = None
 
 logger = logging.getLogger(__name__)
@@ -113,6 +125,8 @@ def _open_image(image_path: Path) -> Image.Image:
 
 
 def _generate_image_thumbnail(image_path: Path, thumbnail_path: Path) -> Path:
+    if Image is None:
+        raise RuntimeError("Pillow is required for image thumbnail generation")
     image = _open_image(image_path)
     try:
         image.thumbnail((400, 400))
@@ -124,6 +138,8 @@ def _generate_image_thumbnail(image_path: Path, thumbnail_path: Path) -> Path:
 
 
 def _generate_pdf_thumbnail(pdf_path: Path, thumbnail_path: Path) -> Path:
+    if convert_from_path is None:
+        raise RuntimeError("pdf2image is required for PDF thumbnail generation")
     pages = convert_from_path(str(pdf_path), dpi=150, first_page=1, last_page=1)
     if not pages:
         raise ValueError(f"Unable to render PDF for thumbnail: {pdf_path}")

@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import importlib
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+
+@pytest.fixture(autouse=True)
+def setup_test_db(tmp_path: Path, monkeypatch):
+    test_archive_dir = tmp_path / "archive"
+    monkeypatch.setenv("ARCHIVE_DIR", str(test_archive_dir))
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        f"sqlite:///{test_archive_dir / 'database' / 'test_archive.db'}",
+    )
+
+    import app.config as config_module
+    import app.database as db_module
+    import app.models as models_module
+    import app.storage as storage_module
+    import app.api as api_module
+    import app.main as main_module
+
+    importlib.reload(config_module)
+    importlib.reload(storage_module)
+    importlib.reload(db_module)
+    importlib.reload(api_module)
+    importlib.reload(main_module)
+    importlib.reload(models_module)
+
+    monkeypatch.setattr(config_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
+    monkeypatch.setattr(storage_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
+    monkeypatch.setattr(api_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
+
+    from app.database import init_db
+
+    init_storage = importlib.import_module("app.storage")
+    init_storage.init_archive_directories()
+    init_db()
+
+    yield
+
+
+@pytest.fixture
+def client():
+    from app.main import app
+
+    return TestClient(app)
+
+
+def test_get_emails_empty(client: TestClient):
+    response = client.get("/emails")
+    assert response.status_code == 200
+    assert response.json()["total"] == 0
+    assert response.json()["emails"] == []
+
+
+def test_create_tag_and_list_tags(client: TestClient):
+    payload = {"name": "Taxes", "email_ids": []}
+    response = client.post("/tags", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "Taxes"
+    assert body["email_ids"] == []
+
+    list_response = client.get("/tags")
+    assert list_response.status_code == 200
+    tags = list_response.json()["tags"]
+    assert any(tag["name"] == "Taxes" for tag in tags)
+
+
+def test_get_email_by_id(client: TestClient, tmp_path: Path):
+    from app.database import engine
+
+    from app.models import Email
+
+    with Session(engine) as session:
+        email = Email(
+            gmail_uid="103",
+            gmail_message_id="<message-103@example.com>",
+            subject="Email by ID",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="Inbox",
+            body_text="Email detail body.",
+            body_html="<p>Email detail body.</p>",
+            eml_path="/archive/emails/2026/08/test.eml.gz",
+            hash="dummyhash103",
+        )
+        session.add(email)
+        session.commit()
+        email_id = email.id
+
+    response = client.get(f"/emails/{email_id}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["id"] == email_id
+    assert data["subject"] == "Email by ID"
+
+
+def test_search_returns_email_and_attachment(client: TestClient, tmp_path: Path):
+    from app.database import engine
+    from app.models import Email
+
+    with Session(engine) as session:
+        email = Email(
+            gmail_uid="101",
+            gmail_message_id="<message-101@example.com>",
+            subject="Searchable email",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="Inbox",
+            body_text="This is a searchable archive email.",
+            body_html="<p>This is a searchable archive email.</p>",
+            eml_path="/archive/emails/2026/08/test.eml.gz",
+            hash="dummyhash101",
+        )
+        session.add(email)
+        session.commit()
+
+    query_response = client.get("/search", params={"q": "searchable", "search_type": "email"})
+    assert query_response.status_code == 200
+    assert len(query_response.json().get("emails", [])) == 1
+
+    attachment_response = client.get("/search", params={"q": "searchable", "search_type": "attachment"})
+    assert attachment_response.status_code == 200
+    assert attachment_response.json().get("attachments", []) == []
+
+
+def test_stats_endpoint_reports_counts(client: TestClient, tmp_path: Path):
+    from app.database import engine
+    from app.models import Email, Attachment
+
+    with Session(engine) as session:
+        email = Email(
+            gmail_uid="102",
+            gmail_message_id="<message-102@example.com>",
+            subject="Stats test",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="Inbox",
+            body_text="Stats email.",
+            body_html="<p>Stats email.</p>",
+            eml_path="/archive/emails/2026/08/test.eml.gz",
+            hash="dummyhash102",
+        )
+        session.add(email)
+        session.flush()
+        attachment = Attachment(
+            email_id=email.id,
+            filename="hello.txt",
+            extension="txt",
+            mime_type="text/plain",
+            size=20,
+            sha256="attachmenthash102",
+            file_path="/archive/attachments/txt/attachmenthash102.txt",
+        )
+        session.add(attachment)
+        session.commit()
+
+    response = client.get("/stats")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_emails"] == 1
+    assert body["total_attachments"] == 1
+
+
+def test_backup_endpoint_creates_archive(client: TestClient, tmp_path: Path):
+    response = client.post("/backup")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "ok"
+    assert data["backup_path"].endswith(".tar.gz")
+    backup_file = Path(data["backup_path"])
+    assert backup_file.exists()

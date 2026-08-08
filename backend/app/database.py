@@ -42,11 +42,73 @@ def _create_fts_tables(connection) -> None:
     connection.execute(
         text(
             """
+            CREATE TRIGGER IF NOT EXISTS email_ai AFTER INSERT ON emails BEGIN
+                INSERT INTO email_fts(rowid, subject, sender, recipients, body_text, body_html)
+                VALUES (new.id, new.subject, new.sender, new.recipients, new.body_text, new.body_html);
+            END;
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            CREATE TRIGGER IF NOT EXISTS email_ad AFTER DELETE ON emails BEGIN
+                DELETE FROM email_fts WHERE rowid = old.id;
+            END;
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            CREATE TRIGGER IF NOT EXISTS email_au AFTER UPDATE ON emails BEGIN
+                INSERT INTO email_fts(email_fts, rowid, subject, sender, recipients, body_text, body_html)
+                VALUES('delete', old.id, old.subject, old.sender, old.recipients, old.body_text, old.body_html);
+                INSERT INTO email_fts(rowid, subject, sender, recipients, body_text, body_html)
+                VALUES (new.id, new.subject, new.sender, new.recipients, new.body_text, new.body_html);
+            END;
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
             CREATE VIRTUAL TABLE IF NOT EXISTS attachment_fts
             USING fts5(
                 filename,
                 extracted_text
             );
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            CREATE TRIGGER IF NOT EXISTS attachment_ai AFTER INSERT ON attachments BEGIN
+                INSERT INTO attachment_fts(rowid, filename, extracted_text)
+                VALUES (new.id, new.filename, new.extracted_text);
+            END;
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            CREATE TRIGGER IF NOT EXISTS attachment_ad AFTER DELETE ON attachments BEGIN
+                DELETE FROM attachment_fts WHERE rowid = old.id;
+            END;
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            CREATE TRIGGER IF NOT EXISTS attachment_au AFTER UPDATE ON attachments BEGIN
+                INSERT INTO attachment_fts(attachment_fts, rowid, filename, extracted_text)
+                VALUES('delete', old.id, old.filename, old.extracted_text);
+                INSERT INTO attachment_fts(rowid, filename, extracted_text)
+                VALUES (new.id, new.filename, new.extracted_text);
+            END;
             """
         )
     )

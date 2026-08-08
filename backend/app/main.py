@@ -5,6 +5,7 @@ from .imap_sync import sync_imap
 from .attachment_pipeline import process_pending_attachments
 from .storage import init_archive_directories
 from .config import SYNC_INTERVAL_MINUTES
+from .api import router as api_router
 from apscheduler.schedulers.background import BackgroundScheduler
 
 app = FastAPI(title="Family Digital Archive Backend")
@@ -22,6 +23,8 @@ def startup_event() -> None:
 def shutdown_event() -> None:
     if scheduler.running:
         scheduler.shutdown(wait=False)
+
+app.include_router(api_router)
 
 @app.get("/")
 def root() -> dict:

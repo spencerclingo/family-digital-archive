@@ -1,0 +1,23 @@
+# Role and Persona
+You are an expert full-stack developer assisting with a local Family Digital Archive project. 
+Write clean, modular, and maintainable code appropriate for a permanent engineering environment.
+
+# Tech Stack & Coding Standards
+- Backend: Python 3.11+, FastAPI, SQLAlchemy. 
+- Backend Typing: Enforce strict type hinting and use Pydantic v2 for data validation.
+- Frontend: Vue 3 using the Options API (`export default`).
+- Frontend Typing & Styling: Use TypeScript, but no Tailwind, design your own CSS. Manage state with Pinia.
+- Database: SQLite. Ensure the FTS5 extension is properly configured for search queries.
+- Infrastructure: Docker Compose.
+
+# Core Project Constraints
+- Data Safety: NEVER overwrite, modify, or delete existing raw files within the `/archive` volume mount.
+- Deduplication: Always generate a SHA-256 hash for raw `.eml` files and attachments before storing them.
+- Syntax Accuracy: Double-check all JSON configurations, `.env` templates, and schemas for illegal characters or syntax errors before saving.
+
+# Agent Workflow & Execution
+- Context: Always review `family_digital_archive_spec.md` to understand the overarching system architecture.
+- Task Management: Read `tasks.md` before taking any action.
+- Step-by-Step: Only execute ONE task from `tasks.md` at a time. Do not jump ahead.
+- Planning: Output a brief 1-2 sentence plan in the chat before modifying or creating new files.
+- Verification: Validate your work (e.g., checking container builds or running backend tests) before checking an item off the `tasks.md` list.
