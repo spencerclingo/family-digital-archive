@@ -63,6 +63,7 @@ class Attachment(Base):
     mime_type: Mapped[str] = Column(String(255), nullable=False)
     size: Mapped[int] = Column(Integer, nullable=False)
     sha256: Mapped[str] = Column(String(64), nullable=False, index=True)
+    file_path: Mapped[str] = Column(String(2048), nullable=False)
     thumbnail_path: Mapped[str] = Column(String(2048), nullable=True)
     extracted_text: Mapped[str] = Column(Text, nullable=True)
 

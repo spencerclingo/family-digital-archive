@@ -7,7 +7,10 @@ RUN apt-get update \
        libsm6 \
        libxrender1 \
        libxext6 \
+       libheif-dev \
+       libraw-dev \
        tesseract-ocr \
+       poppler-utils \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

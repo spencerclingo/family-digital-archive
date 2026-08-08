@@ -50,7 +50,7 @@ def test_insert_email_and_search():
             folder="Inbox",
             body_text="This is a test archive email.",
             body_html="<p>This is a test archive email.</p>",
-            eml_path="/archive/emails/2026/08/test.eml",
+            eml_path="/archive/emails/2026/08/test.eml.gz",
             hash="dummyhash1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
         )
         session.add(email)

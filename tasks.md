@@ -24,24 +24,24 @@
 - [ ] Implement explicit file-system checks to ensure the application will never overwrite existing files in the `/archive` directory
 
 ## Phase 3: IMAP Ingestion & Parsing Engine
-- [ ] Build IMAP connection client (using standard Gmail App Passwords)
-- [ ] Implement incremental sync logic (read highest synced UID, fetch only newer messages)
-- [ ] Add error-handling and state-saving to the IMAP sync engine so it can resume cleanly after interruption
-- [ ] Write raw `.eml` file saver (`/archive/emails/YYYY/MM`)
-- [ ] Build email parser using standard Python `email` module:
-  - [ ] Extract metadata (sender, recipients, date, subject, message-id)
-  - [ ] Extract plain text and HTML bodies
-  - [ ] Deduplicate raw emails using SHA-256 content hashing
+- [x] Build IMAP connection client (using standard Gmail App Passwords)
+- [x] Implement incremental sync logic (read highest synced UID, fetch only newer messages)
+- [x] Add error-handling and state-saving to the IMAP sync engine so it can resume cleanly after interruption
+- [x] Write gzipped `.eml.gz` file saver (`/archive/emails/YYYY/MM`)
+- [x] Build email parser using standard Python `email` module:
+  - [x] Extract metadata (sender, recipients, date, subject, message-id)
+  - [x] Extract plain text and HTML bodies
+  - [x] Deduplicate raw emails using SHA-256 content hashing (store compressed `.eml.gz` files)
 
 ## Phase 4: Attachment Pipeline & OCR Processing
-- [ ] Implement attachment extraction logic:
-  - [ ] Generate SHA-256 hash for attachment deduplication (store file once, link to multiple emails)
-  - [ ] Save files to `/archive/attachments/{ext}`
-- [ ] Build thumbnail generation pipeline for images and PDFs
-- [ ] Build OCR processing background worker:
-  - [ ] Integrate Tesseract (`pytesseract`) for images (`.jpg`, `.png`) and PDFs
-  - [ ] Store extracted text in `extracted_text` field on `Attachment` record
-- [ ] Set up APScheduler background job to run sync + pipeline automatically
+- [x] Implement attachment extraction logic:
+  - [x] Generate SHA-256 hash for attachment deduplication (store file once, link to multiple emails)
+  - [x] Save files to `/archive/attachments/{ext}`
+- [x] Build thumbnail generation pipeline for images and PDFs
+- [x] Build OCR processing background worker:
+  - [x] Integrate Tesseract (`pytesseract`) for images (`.jpg`, `.png`) and PDFs
+  - [x] Store extracted text in `extracted_text` field on `Attachment` record
+- [x] Set up APScheduler background job to run sync + pipeline automatically
 
 ## Phase 5: FastAPI REST API
 - [ ] `GET /emails`: Paginated list of emails with search & filter params
@@ -64,7 +64,7 @@
 - [ ] Create **Email Viewer View**:
   - [ ] Render HTML/text body safely
   - [ ] List attachments with preview thumbnails
-  - [ ] `.eml` download button
+  - [ ] `.eml.gz` download button (serve original compressed `.eml`)
 - [ ] Create **Attachment Viewer Component**:
   - [ ] In-browser preview for images, PDFs, and OCR text
 

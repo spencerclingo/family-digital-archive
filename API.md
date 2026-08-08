@@ -1,0 +1,59 @@
+# Family Digital Archive — API Reference (Summary)
+
+This document summarizes the backend REST API and notes how `.eml.gz` files are stored and served.
+
+Base URL: `http://<backend-host>:8000` (configured via `BACKEND_HOST`/`BACKEND_PORT`).
+
+## Endpoints (summary)
+
+- `GET /emails`
+  - Paginated list of emails. Supports search & filter query params (subject, sender, date, tags).
+
+- `GET /emails/{id}`
+  - Return detailed email metadata and parsed bodies (`body_text`, `body_html`), attachments list, and `eml_path` pointing to the stored compressed file (example: `/archive/emails/2026/08/email-20260808-161621-1.eml.gz`).
+
+- `GET /emails/{id}/download`
+  - Returns the original email file as stored in the archive. Currently the archive stores gzipped emails; this endpoint MUST return the `.eml.gz` blob with appropriate headers to prompt download (e.g. `Content-Type: application/gzip`, `Content-Disposition: attachment; filename="email-...eml.gz"`).
+  - If you prefer to provide the raw `.eml` to the client, the endpoint can decompress the `.eml.gz` server-side and return `Content-Type: message/rfc822` with the uncompressed bytes.
+
+- `GET /attachments/{id}`
+  - Download or stream the attachment file (images, PDFs, etc.).
+
+- `GET /search`
+  - Unified search across subject, body, OCR text, filenames. Uses SQLite FTS5.
+
+- `POST /sync`
+  - Manually trigger an IMAP sync. Returns JSON with `synced` and `highest_uid`.
+
+- `GET /sync/status`
+  - Optional endpoint to check background sync status/progress.
+
+- `GET /stats` — Archive metrics (counts, storage used, last sync).
+- `GET /tags` & `POST /tags` — Tag management.
+- `POST /backup` — Trigger encrypted backup of DB + archive.
+
+## Storage and Download Notes
+
+- Emails are stored compressed as `.eml.gz` in `ARCHIVE_DIR/emails/YYYY/MM/` to save space and keep immutable, append-only archive files.
+- The database `eml_path` field points to the stored path (use this to locate the file on disk).
+- Serving options:
+  - Serve `.eml.gz` directly (recommended): client receives compressed file and can decompress locally.
+  - Decompress server-side on download: more convenient for clients but adds CPU and complexity.
+
+## Decompressing `.eml.gz`
+- Command-line (Linux/macOS):
+```bash
+gzip -d email-20260808-161621-1.eml.gz
+```
+- Python (read without writing):
+```python
+import gzip
+with gzip.open('email-...eml.gz','rb') as fh:
+    raw = fh.read()
+```
+
+## Notes for Phase 4 transition
+- Attachment extraction and OCR pipelines should read and decompress `.eml.gz` files when parsing MIME parts.
+- Since the storage abstraction is centralized in `backend/app/storage.py` and `imap_sync.py`, adding attachment extraction and OCR can reuse these helpers without modifying existing tables or file layouts.
+
+If you want, I can also add a short example implementation of `GET /emails/{id}/download` that streams either the `.eml.gz` blob or the decompressed `.eml` on demand.
