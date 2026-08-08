@@ -1,0 +1,31 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: family-archive-backend
+    env_file:
+      - .env
+    volumes:
+      - ./archive:/archive
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: family-archive-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_BASE_URL=http://backend:8000
+    volumes:
+      - ./frontend:/app
+      - node_modules_frontend:/app/node_modules
+
+volumes:
+  archive:
+    driver: local
+  node_modules_frontend:
+    driver: local
