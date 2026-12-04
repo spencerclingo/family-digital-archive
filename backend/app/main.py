@@ -128,6 +128,43 @@ class ResetDatabaseRequest(BaseModel):
     confirm: str
 
 
+_RESET_CONTENT_DIRS = ("emails", "attachments", "thumbnails", "ocr")
+
+
+def _clear_reset_content_dirs() -> list[str]:
+    """Delete the contents of the per-email content directories.
+
+    Called by POST /admin/reset-database after the encrypted backup is
+    verified, the DB snapshot is taken, and the empty DB is re-initialised.
+    Without this, the resync re-fetches every UID and _save_raw_eml()
+    refuses to overwrite the still-present .eml.gz files, so every mail
+    is skipped and the DB stays empty (live bug, Dec 2026). Only the four
+    content directories are cleared; backups/ (which holds the encrypted
+    backup just created) and database/ (which holds the snapshot) are
+    never touched. The directories themselves are kept, so the sync can
+    write into them immediately.
+    """
+    import shutil
+
+    from .config import ARCHIVE_DIR
+
+    archive_root = ARCHIVE_DIR.resolve()
+    cleared: list[str] = []
+    for name in _RESET_CONTENT_DIRS:
+        subdir = (archive_root / name).resolve()
+        if subdir == archive_root or archive_root not in subdir.parents:
+            raise ValueError(f"Refusing to clear directory outside the archive: {subdir}")
+        if subdir.is_symlink() or not subdir.is_dir():
+            continue
+        for child in list(subdir.iterdir()):
+            if child.is_symlink() or child.is_file():
+                child.unlink()
+            elif child.is_dir():
+                shutil.rmtree(child)
+        cleared.append(name)
+    return cleared
+
+
 @app.post("/admin/reset-database")
 def reset_database(background_tasks: BackgroundTasks, request: ResetDatabaseRequest | None = None) -> dict:
     from fastapi import HTTPException
@@ -185,12 +222,22 @@ def reset_database(background_tasks: BackgroundTasks, request: ResetDatabaseRequ
                     shutil.copy2(snapshot, Path(str(db_path) + suffix))
             raise
 
+        # Clear the saved email/attachment files now that the backup is
+        # verified, the DB snapshot is taken, and the empty DB exists.
+        # Clearing before init_db() would leave DB rows pointing at
+        # missing files if init_db() failed and the snapshot was restored;
+        # clearing here keeps the rollback above consistent. If clearing
+        # itself fails, the 500 below leaves an empty DB with the old
+        # files still on disk, and retrying the reset is safe.
+        cleared_dirs = _clear_reset_content_dirs()
+
         set_finished(synced=0, failed=0, highest_uid=0)
         background_tasks.add_task(_run_sync_job)
         return {
             "status": "reset",
             "backup_path": str(backup_path),
             "snapshot": str(snapshot_dir),
+            "cleared_directories": cleared_dirs,
             "sync_status": get_sync_state(),
         }
     except HTTPException:

@@ -255,21 +255,58 @@ def test_restore_removes_tombstone(phase7_client):
         assert db.query(DeletedEmail).filter_by(gmail_uid="9102").first() is None
 
 
-def test_successful_reset_creates_empty_db(phase7_client, monkeypatch):
+def test_successful_reset_creates_empty_db(phase7_client, monkeypatch, tmp_path):
     phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    import gzip
+
+    import app.imap_sync as imap_sync
     import app.main as main
     from app.database import engine
     from app.models import Email
     from sqlalchemy.orm import Session
     from datetime import datetime
 
+    archive = tmp_path / "archive"
+    # Stale files left over from before the reset, as in the live bug
+    # (Dec 2026): the reset dropped the DB rows but left the .eml.gz
+    # files on disk, so the resync refused to overwrite them and every
+    # mail was skipped. The refetch below re-saves the *same* .eml.gz
+    # filename, so this test fails with FileExistsError if the reset
+    # stops clearing the content directories.
+    stale_eml = archive / "emails" / "2026" / "12" / "email-20261204-154726-11.eml.gz"
+    stale_eml.parent.mkdir(parents=True, exist_ok=True)
+    stale_eml.write_bytes(gzip.compress(b"stale pre-reset email"))
+    stale_attachment = archive / "attachments" / "2026" / "12" / "stale.bin"
+    stale_attachment.parent.mkdir(parents=True, exist_ok=True)
+    stale_attachment.write_bytes(b"stale attachment")
+    stale_thumbnail = archive / "thumbnails" / "stale.jpg"
+    stale_thumbnail.parent.mkdir(parents=True, exist_ok=True)
+    stale_thumbnail.write_bytes(b"stale thumbnail")
+    stale_ocr = archive / "ocr" / "stale.txt"
+    stale_ocr.parent.mkdir(parents=True, exist_ok=True)
+    stale_ocr.write_text("stale ocr")
+    # backups/ must NOT be cleared by the reset.
+    keep = archive / "backups" / "keep-me.txt"
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    keep.write_text("do not delete")
+    # imap_sync is not reloaded by the fixture, so point its ARCHIVE_DIR
+    # at this test's tmp archive for the mocked refetch below.
+    monkeypatch.setattr(imap_sync, "ARCHIVE_DIR", archive)
+
     with Session(engine) as db:
         db.add(Email(gmail_uid="9201", gmail_message_id="<reset@example.com>", subject="Reset", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path="/archive/reset.eml.gz", hash="d" * 64))
         db.commit()
 
     def mock_refetch():
+        # Re-save the same .eml.gz filename the stale file used, via the
+        # real _save_raw_eml() that raised FileExistsError in production.
+        saved = imap_sync._save_raw_eml(
+            b"refetched email bytes",
+            datetime(2026, 12, 4, 15, 47, 26),
+            "email-20261204-154726-11.eml.gz",
+        )
         with Session(engine) as db:
-            db.add(Email(gmail_uid="9202", gmail_message_id="<refetched@example.com>", subject="Refetched", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path="/archive/refetched.eml.gz", hash="e" * 64))
+            db.add(Email(gmail_uid="9202", gmail_message_id="<refetched@example.com>", subject="Refetched", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path=str(saved), hash="e" * 64))
             db.commit()
         return {"synced": 1, "highest_uid": 9202}
 
@@ -277,6 +314,22 @@ def test_successful_reset_creates_empty_db(phase7_client, monkeypatch):
     response = phase7_client.post("/admin/reset-database", json={"confirm": "RESET"})
     assert response.status_code == 200, response.json()
     assert response.json()["status"] == "reset"
+
+    # The stale content files are gone, the backup sentinel survived,
+    # and the refetch re-saved the .eml.gz at the same path (with new
+    # content — proving the reset cleared it first).
+    assert not stale_attachment.exists()
+    assert not stale_thumbnail.exists()
+    assert not stale_ocr.exists()
+    assert keep.exists()
+    assert stale_eml.exists()
+    assert gzip.decompress(stale_eml.read_bytes()) == b"refetched email bytes"
+    assert set(response.json()["cleared_directories"]) == {
+        "emails",
+        "attachments",
+        "thumbnails",
+        "ocr",
+    }
 
     with Session(engine) as db:
         assert db.query(Email).filter_by(gmail_uid="9201").first() is None

@@ -30,7 +30,7 @@
       <div class="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
         <h2 class="text-xl font-bold text-slate-950">Drop database and re-sync?</h2>
         <p class="mt-3 text-sm text-slate-600">This creates an encrypted backup and database snapshot, deletes the local database, and downloads the whole Inbox again from Gmail.</p>
-        <p class="mt-2 text-sm font-semibold text-slate-700">Existing .eml.gz files are not overwritten. Gmail is not modified.</p>
+        <p class="mt-2 text-sm font-semibold text-slate-700">The local database and saved email/attachment files are cleared, then re-downloaded from Gmail. Gmail is not modified.</p>
         <label class="mt-5 block text-sm font-semibold">Type RESET to continue
           <input v-model="resetConfirm" class="mt-2 w-full rounded border border-slate-300 px-3 py-2" />
         </label>
