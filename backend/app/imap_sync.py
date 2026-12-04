@@ -28,7 +28,7 @@ from .config import (
 from .database import SessionLocal
 from .attachment_pipeline import extract_attachments_from_message, save_attachment_for_email
 from importlib import import_module
-from .models import Attachment, Email
+from .models import Attachment, Email, DeletedEmail
 from .storage import compute_sha256, ensure_safe_path, safe_write_bytes
 from .timeutil import now_utc_naive, to_utc_naive
 
@@ -179,6 +179,11 @@ def sync_imap() -> dict[str, object]:
             errors: list[str] = []
             for uid_bytes in uid_list:
                 uid = uid_bytes.decode("utf-8")
+                from .models import DeletedEmail
+
+                if session.query(DeletedEmail).filter_by(gmail_uid=uid).first():
+                    continue
+
                 # Per-message error handling: one bad email must not abort
                 # the whole sync, and successful messages stay committed.
                 try:
@@ -190,6 +195,10 @@ def sync_imap() -> dict[str, object]:
                         continue
 
                     email_hash = _compute_eml_hash(raw_bytes)
+                    from .models import DeletedEmail
+
+                    if session.query(DeletedEmail).filter_by(hash=email_hash).first():
+                        continue
                     if session.query(Email).filter_by(hash=email_hash).first():
                         continue
 

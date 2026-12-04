@@ -117,3 +117,50 @@ pytest -q
 - Docker Compose is the recommended way to run the stack for parity and correct environment.
 - Use the `docker compose run --rm backend python -c "from app.imap_sync import sync_imap; ..."` command to execute a one-off sync.
 - Verify by checking `./archive` for `.eml` files and by inspecting the SQLite DB.
+
+## Security and HTTPS
+
+Set these values in `.env` before deployment:
+
+```text
+FAMILY_PASSWORD=a-long-random-shared-password
+JWT_SECRET=another-long-random-session-signing-secret
+HTTPS_ONLY_COOKIES=true
+BACKUP_ENCRYPTION_KEY=a-generated-fernet-key
+ARCHIVE_DOMAIN=archive.example.com
+```
+
+Docker Compose provides Caddy HTTPS termination on ports 80 and 443. Backend and frontend containers are reachable only through the Docker network and Caddy. Keep the backup encryption key separate from the archive.
+
+## Backup restore
+
+Stop sync activity before restoring. Use the authenticated `/backup/verify` and `/backup/restore` API endpoints after creating a backup. Restore validates paths and rejects symbolic links or devices.
+
+## Required authentication configuration
+
+`FAMILY_PASSWORD_HASH` (recommended) or `FAMILY_PASSWORD` plus `JWT_SECRET` are required. The backend refuses to start or issue login sessions when credentials are missing or `JWT_SECRET` retains its public placeholder value.
+
+To migrate from plaintext, generate a bcrypt hash and store only the hash in `.env`:
+
+```bash
+python -c "from passlib.hash import bcrypt; print(bcrypt.hash('your-strong-family-password'))"
+```
+
+Set `FAMILY_PASSWORD_HASH` to the generated `$2b$...` value, remove `FAMILY_PASSWORD`, and restart the backend.
+
+Generate separate secrets with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+After a backup restore, restart the container stack before accepting traffic:
+
+```bash
+docker compose restart backend
+```
+
+A pre-restore database copy is created under `/archive/backups/pre-restore-<timestamp>/archive.db`. Keep that snapshot until verification is complete.
+
+**Trash retention**: Trash is manual-only. Emails remain in Trash until restored or permanently deleted from Maintenance. There is no scheduled automatic purge.

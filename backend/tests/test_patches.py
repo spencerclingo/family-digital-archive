@@ -35,12 +35,13 @@ def setup_test_db(tmp_path: Path, monkeypatch):
     import app.database as db_module
     import app.models as models_module
     import app.storage as storage_module
-    import app.api as api_module
+    import app.clean_api as api_module
     import app.main as main_module
     import app.backup as backup_module
     import app.sync_state as sync_state_module
     import app.imap_sync as imap_module
     import app.attachment_pipeline as attachment_module
+    import app.auth as auth_module
 
     importlib.reload(config_module)
     importlib.reload(storage_module)
@@ -51,6 +52,7 @@ def setup_test_db(tmp_path: Path, monkeypatch):
     importlib.reload(imap_module)
     importlib.reload(attachment_module)
     importlib.reload(models_module)
+    importlib.reload(auth_module)
 
     monkeypatch.setattr(config_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
     monkeypatch.setattr(storage_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
@@ -86,7 +88,9 @@ def setup_test_db(tmp_path: Path, monkeypatch):
 def client():
     from app.main import app
 
-    return TestClient(app, raise_server_exceptions=False)
+    test_client = TestClient(app, raise_server_exceptions=False)
+    test_client.post("/auth/login", json={"password": "pytest-family-password"})
+    return test_client
 
 
 def _insert_email(email_id_uid="100", subject="Test", date=None, **kwargs):
@@ -652,3 +656,224 @@ def test_update_email_works_and_keeps_fts_in_sync(client: TestClient):
     assert eid in [e["id"] for e in resp.json().get("emails", [])]
     resp = client.get("/search", params={"q": "orig"})
     assert eid not in [e["id"] for e in resp.json().get("emails", [])]
+
+
+# 10. Discriminating /search regression tests for the date and tag filters
+# (Phase 7 final fixes). Unlike the §6 tag test — where only one email
+# matched q="New" anyway — these tests FAIL if the filter is removed:
+# verified by temporarily deleting the apply_email_filters() call in
+# search_archive() and watching both tests fail.
+def test_search_tag_filter_is_discriminating(client: TestClient):
+    from app.database import engine
+    from app.models import Email, Tag
+    from sqlalchemy.orm import Session
+
+    tagged_id = _insert_email("700", "Archive budget report", date=datetime(2026, 3, 1))
+    untagged_id = _insert_email("701", "Archive budget notes", date=datetime(2026, 3, 2))
+    with Session(engine) as session:
+        tag = Tag(name="Taxes")
+        session.add(tag)
+        # Hold the email in a variable: appending to .tags on a bare
+        # session.get(...) temporary can GC the parent mid-append
+        # (ObjectDereferencedError on Email.tags).
+        email = session.get(Email, tagged_id)
+        email.tags.append(tag)
+        session.commit()
+
+    # Sanity: the bare query matches both emails, so the tag filter is
+    # the only thing that can separate them.
+    resp = client.get("/search", params={"q": "archive"})
+    assert resp.status_code == 200
+    assert {e["id"] for e in resp.json().get("emails", [])} == {tagged_id, untagged_id}
+
+    resp = client.get("/search", params={"q": "archive", "tag": "Taxes"})
+    assert resp.status_code == 200
+    assert [e["id"] for e in resp.json().get("emails", [])] == [tagged_id]
+
+
+def test_search_date_filters_are_discriminating(client: TestClient):
+    old_id = _insert_email("710", "Archive memo old", date=datetime(2025, 6, 1))
+    mid_id = _insert_email("711", "Archive memo mid", date=datetime(2026, 6, 1))
+    new_id = _insert_email("712", "Archive memo new", date=datetime(2026, 12, 1))
+
+    # Sanity: the bare query matches all three, so only the date
+    # filters can separate them.
+    resp = client.get("/search", params={"q": "archive"})
+    assert resp.status_code == 200
+    assert {e["id"] for e in resp.json().get("emails", [])} == {old_id, mid_id, new_id}
+
+    resp = client.get("/search", params={"q": "archive", "date_from": "2026-01-01"})
+    assert resp.status_code == 200
+    assert {e["id"] for e in resp.json().get("emails", [])} == {mid_id, new_id}
+
+    resp = client.get("/search", params={"q": "archive", "date_to": "2026-06-30"})
+    assert resp.status_code == 200
+    assert {e["id"] for e in resp.json().get("emails", [])} == {old_id, mid_id}
+
+    resp = client.get(
+        "/search",
+        params={"q": "archive", "date_from": "2026-01-01", "date_to": "2026-06-30"},
+    )
+    assert resp.status_code == 200
+    assert [e["id"] for e in resp.json().get("emails", [])] == [mid_id]
+
+
+# 11. OCR normalisation (Phase 7 final fixes). Root cause, verified
+# empirically: CMYK/palette/RGBA images already worked — the old code
+# converted them to RGB and pytesseract defaults a format-less image to
+# PNG. What actually raised TypeError('Unsupported image format/type')
+# is a file Pillow reports in a format outside pytesseract's
+# SUPPORTED_FORMATS (TGA, ICO, ...), even with plain RGB pixels — the
+# live ~6 MB ".jpg" is presumably such a file. The fix normalises every
+# image to RGB/PNG before Tesseract, in both the OCR and thumbnail paths.
+def _ocr_stub_with_prepare_check(seen: list):
+    """A stand-in for pytesseract.image_to_string that reproduces
+    pytesseract 0.3.13 prepare()'s format check exactly, without
+    needing the tesseract binary (not installed in this VM)."""
+    from pytesseract.pytesseract import SUPPORTED_FORMATS
+
+    def stub(image):
+        extension = "PNG" if not image.format else image.format
+        if extension not in SUPPORTED_FORMATS:
+            raise TypeError("Unsupported image format/type")
+        seen.append((image.mode, image.format))
+        return "HELLO OCR"
+
+    return stub
+
+
+def _make_test_image(tmp_path: Path, name: str, mode: str, fmt: str, **save_kwargs):
+    from PIL import Image
+
+    path = tmp_path / name
+    # ICO entries must match a declared size.
+    size = (32, 32) if fmt == "ICO" else (60, 20)
+    if mode == "I;16":
+        image = Image.new(mode, size, 30000)
+    elif mode == "I":
+        image = Image.new(mode, size, 128)
+    elif mode == "F":
+        image = Image.new(mode, size, 128.0)
+    elif mode == "CMYK":
+        image = Image.new(mode, size, (0, 100, 100, 0))
+    elif mode == "RGBA":
+        image = Image.new(mode, size, (255, 0, 0, 128))
+    elif mode == "LA":
+        image = Image.new(mode, size, (128, 255))
+    elif mode == "P":
+        image = Image.new(mode, size)
+    else:
+        image = Image.new(mode, size, "white")
+    image.save(path, format=fmt, **save_kwargs)
+    return path
+
+
+def test_ocr_normalises_unsupported_formats(tmp_path: Path, monkeypatch):
+    import app.attachment_pipeline as attachment_module
+    from app.attachment_pipeline import extract_text_from_image
+
+    seen: list = []
+    monkeypatch.setattr(
+        attachment_module.pytesseract,
+        "image_to_string",
+        _ocr_stub_with_prepare_check(seen),
+    )
+
+    # (mode, format, save kwargs) — TGA and ICO are the formats that
+    # raised TypeError before the fix; the rest exercise every branch
+    # of _normalize_image_for_ocr.
+    cases = [
+        ("RGB", "TGA", {}),
+        ("RGB", "ICO", {"sizes": [(32, 32)]}),
+        ("CMYK", "JPEG", {}),
+        ("P", "PNG", {}),
+        ("RGBA", "PNG", {}),
+        ("LA", "PNG", {}),
+        ("I;16", "PNG", {}),
+        ("I", "PNG", {}),
+        # Mode F cannot be written as PNG; TIFF supports it.
+        ("F", "TIFF", {}),
+    ]
+    for i, (mode, fmt, kwargs) in enumerate(cases):
+        path = _make_test_image(
+            tmp_path, f"ocr-{i}.{fmt.lower()}", mode, fmt, **kwargs
+        )
+        seen.clear()
+        assert extract_text_from_image(path) == "HELLO OCR", (mode, fmt)
+        # Tesseract was handed a plain RGB/PNG image in every case.
+        assert seen == [("RGB", "PNG")], (mode, fmt, seen)
+
+
+def test_ocr_logs_mode_and_format_on_skip(tmp_path: Path, monkeypatch, caplog):
+    import logging
+
+    import app.attachment_pipeline as attachment_module
+    from app.attachment_pipeline import extract_text_from_image
+
+    def always_unsupported(image):
+        raise TypeError("Unsupported image format/type")
+
+    monkeypatch.setattr(
+        attachment_module.pytesseract, "image_to_string", always_unsupported
+    )
+    path = _make_test_image(tmp_path, "plain.png", "RGB", "PNG")
+
+    with caplog.at_level(logging.WARNING, logger="app.attachment_pipeline"):
+        assert extract_text_from_image(path) == ""
+    assert "mode=RGB" in caplog.text
+    assert "format=PNG" in caplog.text
+
+
+def test_process_pending_reprocesses_empty_ocr_text(client: TestClient, tmp_path: Path, monkeypatch):
+    """The live Aug 8 Test JPG had extracted_text == "" (not NULL) with a
+    thumbnail, so the old NULL-only pending filter never retried it on
+    reprocess. Reprocessing must now give it OCR text, a real PNG
+    thumbnail, and make it findable by attachment search."""
+    import app.attachment_pipeline as attachment_module
+    from app.attachment_pipeline import process_pending_attachments
+    from app.database import engine
+    from app.models import Attachment
+    from sqlalchemy.orm import Session
+
+    seen: list = []
+    monkeypatch.setattr(
+        attachment_module.pytesseract,
+        "image_to_string",
+        _ocr_stub_with_prepare_check(seen),
+    )
+
+    email_id = _insert_email("720", "Test", date=datetime(2026, 8, 8))
+    # A TGA-format image saved under a .jpg name — the live JPG's
+    # situation: Pillow reports a format Tesseract rejects.
+    image_path = _make_test_image(tmp_path, "photo.jpg", "RGB", "TGA")
+    with Session(engine) as session:
+        attachment = Attachment(
+            email_id=email_id,
+            filename="photo.jpg",
+            extension="jpg",
+            mime_type="image/jpeg",
+            size=image_path.stat().st_size,
+            sha256="ocrreprocess720" + "c" * 40,
+            file_path=str(image_path),
+            # As in production: a thumbnail exists, OCR text is "".
+            thumbnail_path="/archive/thumbnails/ocrreprocess720.png",
+            extracted_text="",
+        )
+        session.add(attachment)
+        session.commit()
+        attachment_id = attachment.id
+
+    result = process_pending_attachments()
+    assert result["processed"] >= 1
+
+    with Session(engine) as session:
+        updated = session.get(Attachment, attachment_id)
+        assert updated.extracted_text == "HELLO OCR"
+        assert updated.thumbnail_path is not None
+        thumbnail = Path(updated.thumbnail_path)
+        assert thumbnail.exists()
+        assert thumbnail.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    resp = client.get("/search", params={"q": "HELLO", "search_type": "attachment"})
+    assert resp.status_code == 200
+    assert attachment_id in [a["id"] for a in resp.json().get("attachments", [])]

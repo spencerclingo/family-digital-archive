@@ -124,3 +124,6 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     with engine.begin() as connection:
         _create_fts_tables(connection)
+        columns = connection.exec_driver_sql("PRAGMA table_info(emails)").fetchall()
+        if not any(column[1] == "deleted_at" for column in columns):
+            connection.execute(text("ALTER TABLE emails ADD COLUMN deleted_at DATETIME"))

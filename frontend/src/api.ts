@@ -6,7 +6,13 @@ export function apiUrl(path: string): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(apiUrl(path), init)
+  const response = await fetch(apiUrl(path), {
+    ...init,
+    credentials: 'same-origin',
+  })
+  if (response.status === 401 && typeof window !== 'undefined') {
+    window.location.assign(`/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+  }
   if (!response.ok) {
     const body = await response.text()
     throw new Error(body || `Request failed with status ${response.status}`)
@@ -23,4 +29,21 @@ export const api = {
   attachmentDetails: (id: number) => request(`/attachments/${id}/details`),
   search: (params: URLSearchParams) => request(`/search?${params}`),
   tags: () => request('/tags'),
+  trash: () => request('/emails/trash'),
+  deleteEmail: (id: number) => request(`/emails/${id}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: 'DELETE' }),
+  }),
+  restoreEmail: (id: number) => request(`/emails/${id}/restore`, { method: 'POST' }),
+  permanentlyDeleteEmail: (id: number) => request(`/emails/${id}/forever`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: 'DELETE FOREVER' }),
+  }),
+  resetDatabase: (confirm: string) => request('/admin/reset-database', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm }),
+  }),
 }
