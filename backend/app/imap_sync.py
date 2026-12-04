@@ -148,6 +148,11 @@ def _connect_imap() -> imaplib.IMAP4_SSL:
 def _fetch_highest_uid(session: Session) -> int:
     # gmail_uid is stored as String(255), so SQL string ordering is
     # lexicographic ("9" > "10"). Parse numerically in Python instead.
+    # Resolve Email from app.models at call time (like DeletedEmail below
+    # and SessionLocal in sync_imap): test fixtures reload the models
+    # module per test, and the module-level import would go stale — its
+    # mapper then fails to resolve the 'Tag' relationship.
+    Email = import_module("app.models").Email
     highest = 0
     for (uid,) in session.query(Email.gmail_uid).all():
         try:
@@ -162,8 +167,11 @@ def _fetch_highest_uid(session: Session) -> int:
 def sync_imap() -> dict[str, object]:
     # Resolve SessionLocal from the app.database module at call time so
     # test fixtures that reload the database module will be respected.
+    # Same for the models: a restore hot-reload (or a fixture reload)
+    # must not leave sync using a stale Email class.
     db_module = import_module("app.database")
     SessionLocal = getattr(db_module, "SessionLocal")
+    Email = import_module("app.models").Email
     with SessionLocal() as session:
         highest_uid = _fetch_highest_uid(session)
         mailbox = _connect_imap()

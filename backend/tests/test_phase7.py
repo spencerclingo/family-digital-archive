@@ -507,3 +507,163 @@ def test_soft_delete_restore_does_not_duplicate_on_sync(phase7_client, monkeypat
         rows = db.query(Email).filter_by(gmail_uid="9302").all()
         assert len(rows) == 1
         assert rows[0].deleted_at is None
+
+
+# Backup restore hot-reload tests (no-restart restore). A restore replaces
+# archive.db on disk while the backend keeps running; these tests prove
+# the API serves the restored data afterwards with no process restart,
+# that a later sync still works, and that a failed hot-reload rolls back
+# to the pre-restore snapshot instead of serving a half-restored DB.
+def _seed_backup_email(engine, uid: str, subject: str, hash_char: str) -> int:
+    from datetime import datetime
+
+    from app.models import Email
+    from sqlalchemy.orm import Session
+
+    with Session(engine) as db:
+        email = Email(
+            gmail_uid=uid,
+            gmail_message_id=f"<backup-{uid}@example.com>",
+            subject=subject,
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="INBOX",
+            body_text="body",
+            body_html="<p>body</p>",
+            eml_path=f"/archive/emails/2026/12/backup-{uid}.eml.gz",
+            hash=hash_char * 64,
+        )
+        db.add(email)
+        db.commit()
+        return email.id
+
+
+def test_restore_hot_reloads_and_serves_restored_data_without_restart(
+    phase7_client, monkeypatch
+):
+    from app.database import engine
+    from app.models import Email
+    from sqlalchemy.orm import Session
+
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    _seed_backup_email(engine, "9001", "Before restore", "f")
+
+    created = phase7_client.post("/backup")
+    assert created.status_code == 200
+    backup_file = Path(created.json()["backup_path"])
+
+    # Mail synced after the backup was taken: it must be gone after restore.
+    _seed_backup_email(engine, "9002", "After backup", "e")
+
+    restored = phase7_client.post("/backup/restore", json={"backup_path": str(backup_file)})
+    assert restored.status_code == 200, restored.json()
+    assert restored.json()["status"] == "restored"
+    assert restored.json()["restart_required"] is False
+    assert restored.json()["highest_uid"] == 9001
+
+    # No process restart happened (same TestClient / same process): the API
+    # must already serve the restored database.
+    listing = phase7_client.get("/emails?page=1&per_page=50")
+    assert listing.status_code == 200
+    subjects = [item["subject"] for item in listing.json()["emails"]]
+    assert "Before restore" in subjects
+    assert "After backup" not in subjects
+
+    stats = phase7_client.get("/stats")
+    assert stats.json()["total_emails"] == 1
+
+    status = phase7_client.get("/sync/status")
+    assert status.json()["highest_uid"] == 9001
+
+    with Session(engine) as db:
+        assert db.query(Email).filter_by(gmail_uid="9001").first() is not None
+        assert db.query(Email).filter_by(gmail_uid="9002").first() is None
+
+    # A subsequent (mocked) sync still works against the hot-reloaded DB.
+    import app.imap_sync as imap_sync
+    from app.config import ARCHIVE_DIR
+
+    raw, _ = _tombstone_raw_message("9003", "Synced after restore")
+    monkeypatch.setattr(
+        imap_sync, "_connect_imap", lambda: _SingleMessageIMAP("9003", raw)
+    )
+    monkeypatch.setattr(imap_sync, "ARCHIVE_DIR", ARCHIVE_DIR)
+    result = imap_sync.sync_imap()
+    assert result["synced"] == 1
+    with Session(engine) as db:
+        synced = db.query(Email).filter_by(gmail_uid="9003").first()
+        assert synced is not None
+        assert synced.subject == "Synced after restore"
+
+
+def test_restore_hot_reload_failure_rolls_back_to_snapshot(
+    phase7_client, monkeypatch
+):
+    # Proof the hot-reload is real, not just the flag flipped: make the
+    # first init_db() after the file swap fail. The restore must roll the
+    # DB files back to the pre-restore snapshot, reload that, return a
+    # 500, and keep serving the pre-restore data.
+    from app.database import engine
+
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    _seed_backup_email(engine, "9011", "Keep me", "d")
+
+    created = phase7_client.post("/backup")
+    assert created.status_code == 200
+    backup_file = Path(created.json()["backup_path"])
+    _seed_backup_email(engine, "9012", "After backup", "c")
+
+    import app.database as database
+
+    original_init_db = database.init_db
+    calls = {"count": 0}
+
+    def failing_init_db_once():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("simulated init failure")
+        return original_init_db()
+
+    monkeypatch.setattr(database, "init_db", failing_init_db_once)
+
+    response = phase7_client.post("/backup/restore", json={"backup_path": str(backup_file)})
+    assert response.status_code == 500, response.json()
+    assert response.json()["restart_required"] is True
+    assert calls["count"] == 2  # failed once, then re-ran for the rollback
+
+    listing = phase7_client.get("/emails?page=1&per_page=50")
+    subjects = [item["subject"] for item in listing.json()["emails"]]
+    assert "Keep me" in subjects
+    assert "After backup" in subjects
+    assert phase7_client.get("/stats").json()["total_emails"] == 2
+
+
+def test_list_backups_lists_only_encrypted_backups(phase7_client):
+    from app.config import ARCHIVE_DIR
+
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    created = phase7_client.post("/backup")
+    assert created.status_code == 200
+
+    # backup.key and a pre-restore snapshot exist in backups/ but must
+    # never be offered as restorable backups. (No backup.key is created
+    # when BACKUP_ENCRYPTION_KEY is set, as in tests, so write a dummy.)
+    (ARCHIVE_DIR / "backups" / "backup.key").write_bytes(b"dummy-key")
+    snapshot = ARCHIVE_DIR / "backups" / "pre-restore-test" / "archive.db"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_bytes(b"snapshot")
+
+    response = phase7_client.get("/backup")
+    assert response.status_code == 200
+    backups = response.json()["backups"]
+    assert len(backups) == 1
+    entry = backups[0]
+    assert entry["name"].endswith(".tar.gz.enc")
+    assert entry["backup_path"].endswith(entry["name"])
+    assert entry["size_bytes"] > 0
+    assert entry["modified"]
+    assert all("backup.key" not in b["name"] for b in backups)
+    assert all("pre-restore" not in b["name"] for b in backups)

@@ -16,6 +16,7 @@ key file / env value safe, separately from the backup file.
 from __future__ import annotations
 
 import os
+import shutil
 import tarfile
 import uuid
 from pathlib import Path
@@ -129,8 +130,121 @@ def verify_backup(enc_path: Path) -> dict:
     return {"status": "ok", "encrypted": True, "algorithm": "Fernet", "members": members}
 
 
+def list_backups() -> list[dict]:
+    """List the encrypted backups in <ARCHIVE_DIR>/backups/.
+
+    Only ``backup-*.tar.gz.enc`` files are listed — never backup.key,
+    pre-restore snapshots, staging directories, or temp files — so the
+    UI can offer restores without the user typing a filename.
+    """
+    from datetime import datetime, timezone
+
+    backup_dir = ARCHIVE_DIR / "backups"
+    if not backup_dir.is_dir():
+        return []
+    listed = []
+    for path in sorted(
+        backup_dir.glob("backup-*.tar.gz.enc"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    ):
+        stat = path.stat()
+        listed.append(
+            {
+                "name": path.name,
+                "backup_path": str(path),
+                "size_bytes": stat.st_size,
+                "modified": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+            }
+        )
+    return listed
+
+
+def _pause_scheduler() -> bool:
+    """Pause the background sync scheduler if it is running.
+
+    The scheduler lives in app.main (imported lazily to avoid a circular
+    import: main imports the API router, which imports this module).
+    Returns True only if the scheduler was running and is now paused.
+    """
+    try:
+        from .main import scheduler
+    except Exception:
+        return False
+    if scheduler.running:
+        scheduler.pause()
+        return True
+    return False
+
+
+def _resume_scheduler() -> None:
+    try:
+        from .main import scheduler
+    except Exception:
+        return
+    if scheduler.running:
+        scheduler.resume()
+
+
+def _max_restored_uid() -> int:
+    """Highest Gmail UID in the (just restored) database, as an int."""
+    from .database import SessionLocal
+    from .models import Email
+
+    with SessionLocal() as db:
+        uids = [int(uid) for (uid,) in db.query(Email.gmail_uid).all() if str(uid).isdigit()]
+        return max(uids, default=0)
+
+
+def _reload_database_after_restore() -> int:
+    """Hot-reload the database after its files were replaced on disk.
+
+    Disposes the SQLAlchemy engine (closing pooled connections that still
+    point at the pre-restore DB file), re-initialises the schema/FTS
+    triggers on the restored file, and resets the in-memory sync state
+    from the restored DB's highest UID. Returns that UID.
+    """
+    from .database import engine, init_db
+    from .sync_state import reset_after_restore
+
+    engine.dispose()
+    init_db()
+    highest_uid = _max_restored_uid()
+    reset_after_restore(highest_uid=highest_uid)
+    return highest_uid
+
+
+def _delete_live_db_files(live_db: Path) -> None:
+    """Delete archive.db and its WAL/SHM as a set.
+
+    A stale WAL/SHM from the pre-restore DB must not survive alongside a
+    restored DB file — the pair would be inconsistent.
+    """
+    for suffix in ("", "-wal", "-shm"):
+        live_file = Path(str(live_db) + suffix)
+        if live_file.exists():
+            live_file.unlink()
+
+
+def _restore_snapshot_files(live_db: Path, live_db_files: list[tuple[Path, Path]]) -> None:
+    """Put the pre-restore snapshot DB files back as a set."""
+    _delete_live_db_files(live_db)
+    for live_file, snapshot_file in live_db_files:
+        live_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(snapshot_file, live_file)
+
+
 def restore_encrypted_backup(enc_path: Path) -> dict:
-    """Verify, stage, snapshot, and restore an encrypted backup safely."""
+    """Verify, stage, snapshot, restore, and hot-reload a backup.
+
+    No process restart is required afterwards: the scheduler is paused,
+    the engine is disposed before the live DB files are replaced (so no
+    pooled connection keeps reading the old file), the restored DB is
+    re-initialised, and the sync state is reset from the restored DB.
+    On any failure after the files are replaced, the DB files are rolled
+    back from the pre-restore snapshot and hot-reloaded again, so the
+    backend never serves a half-restored DB.
+    """
     import io
     import shutil
 
@@ -170,29 +284,67 @@ def restore_encrypted_backup(enc_path: Path) -> dict:
         if not any(staged_archive.iterdir()):
             raise ValueError("Backup contains no restorable archive content")
 
+        # Only replace the live DB files as a set if the backup actually
+        # contains a database; otherwise the live DB is left untouched.
+        has_restored_db = (staged_archive / "database" / "archive.db").is_file()
+
+        scheduler_paused = False
         try:
-            for source in staged_archive.rglob("*"):
-                relative = source.relative_to(staged_archive)
-                destination = (ARCHIVE_DIR / relative).resolve()
-                if ARCHIVE_DIR not in destination.parents:
-                    raise ValueError(f"Unsafe restore destination: {relative}")
-                if source.is_dir():
-                    destination.mkdir(parents=True, exist_ok=True)
-                elif source.is_file():
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, destination)
-        except Exception:
-            for live_file, snapshot_file in live_db_files:
-                live_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(snapshot_file, live_file)
-            raise
+            scheduler_paused = _pause_scheduler()
+            # Dispose pooled connections BEFORE the DB files are replaced,
+            # or they keep serving the pre-restore database from the old
+            # (now unlinked) file.
+            from .database import engine
+
+            engine.dispose()
+            if has_restored_db:
+                _delete_live_db_files(live_db)
+
+            try:
+                for source in staged_archive.rglob("*"):
+                    relative = source.relative_to(staged_archive)
+                    destination = (ARCHIVE_DIR / relative).resolve()
+                    if ARCHIVE_DIR not in destination.parents:
+                        raise ValueError(f"Unsafe restore destination: {relative}")
+                    if source.is_dir():
+                        destination.mkdir(parents=True, exist_ok=True)
+                    elif source.is_file():
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source, destination)
+            except Exception:
+                _restore_snapshot_files(live_db, live_db_files)
+                raise
+
+            # Hot-reload: reopen the restored DB and reset sync state.
+            # If this fails, roll the DB files back to the snapshot and
+            # reload that, so the backend serves the pre-restore DB.
+            try:
+                highest_uid = _reload_database_after_restore()
+            except Exception as exc:
+                _restore_snapshot_files(live_db, live_db_files)
+                try:
+                    _reload_database_after_restore()
+                except Exception as reload_exc:
+                    raise RuntimeError(
+                        "Restore hot-reload failed and the pre-restore snapshot "
+                        f"could not be reloaded either ({reload_exc}); restart the "
+                        "backend to recover"
+                    ) from reload_exc
+                raise RuntimeError(
+                    "Restore hot-reload failed; database rolled back to the "
+                    f"pre-restore snapshot: {exc}"
+                ) from exc
+        finally:
+            if scheduler_paused:
+                _resume_scheduler()
 
         return {
             "status": "restored",
             "encrypted": True,
             "members": verification["members"],
             "snapshot": str(snapshot_db),
-            "restart_required": True,
+            "restart_required": False,
+            "highest_uid": highest_uid,
         }
     finally:
         shutil.rmtree(staging, ignore_errors=True)
