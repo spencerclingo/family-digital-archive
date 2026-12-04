@@ -140,8 +140,17 @@ def _connect_imap() -> imaplib.IMAP4_SSL:
 
 
 def _fetch_highest_uid(session: Session) -> int:
-    highest = session.query(Email).order_by(Email.gmail_uid.desc()).first()
-    return int(highest.gmail_uid) if highest else 0
+    # gmail_uid is stored as String(255), so SQL string ordering is
+    # lexicographic ("9" > "10"). Parse numerically in Python instead.
+    highest = 0
+    for (uid,) in session.query(Email.gmail_uid).all():
+        try:
+            value = int(uid)
+        except (TypeError, ValueError):
+            continue
+        if value > highest:
+            highest = value
+    return highest
 
 
 def sync_imap() -> dict[str, object]:
@@ -160,51 +169,66 @@ def sync_imap() -> dict[str, object]:
 
             uid_list = data[0].split() if data and data[0] else []
             synced = 0
+            failed = 0
+            errors: list[str] = []
             for uid_bytes in uid_list:
                 uid = uid_bytes.decode("utf-8")
-                _, fetch_data = mailbox.uid("FETCH", uid, "(RFC822)")
-                if fetch_data is None or len(fetch_data) < 1:
-                    continue
-                raw_bytes = fetch_data[0][1]
-                if not raw_bytes:
-                    continue
-
-                email_hash = _compute_eml_hash(raw_bytes)
-                if session.query(Email).filter_by(hash=email_hash).first():
-                    continue
-
-                email_message, subject, sender, recipients, forwarded_by, date_sent, message_id, body_text, body_html = _parse_email_message(raw_bytes)
-                eml_path = _save_raw_eml(raw_bytes, date_sent, _generate_eml_filename(date_sent, uid))
-
-                email_record = Email(
-                    gmail_uid=uid,
-                    gmail_message_id=message_id,
-                    subject=subject,
-                    sender=sender,
-                    recipients=recipients,
-                    forwarded_by=forwarded_by,
-                    date_sent=date_sent,
-                    archived_date=datetime.utcnow(),
-                    folder=GMAIL_IMAP_FOLDER,
-                    body_text=body_text or "",
-                    body_html=body_html or "",
-                    eml_path=str(eml_path),
-                    hash=email_hash,
-                )
-                session.add(email_record)
-                session.flush()
-
-                attachments = extract_attachments_from_message(email_message)
-                for filename, mime_type, data in attachments:
-                    save_attachment_for_email(email_record, filename, mime_type, data, session)
-
+                # Per-message error handling: one bad email must not abort
+                # the whole sync, and successful messages stay committed.
                 try:
+                    _, fetch_data = mailbox.uid("FETCH", uid, "(RFC822)")
+                    if fetch_data is None or len(fetch_data) < 1:
+                        continue
+                    raw_bytes = fetch_data[0][1]
+                    if not raw_bytes:
+                        continue
+
+                    email_hash = _compute_eml_hash(raw_bytes)
+                    if session.query(Email).filter_by(hash=email_hash).first():
+                        continue
+
+                    email_message, subject, sender, recipients, forwarded_by, date_sent, message_id, body_text, body_html = _parse_email_message(raw_bytes)
+                    eml_path = _save_raw_eml(raw_bytes, date_sent, _generate_eml_filename(date_sent, uid))
+
+                    email_record = Email(
+                        gmail_uid=uid,
+                        gmail_message_id=message_id,
+                        subject=subject,
+                        sender=sender,
+                        recipients=recipients,
+                        forwarded_by=forwarded_by,
+                        date_sent=date_sent,
+                        archived_date=datetime.utcnow(),
+                        folder=GMAIL_IMAP_FOLDER,
+                        body_text=body_text or "",
+                        body_html=body_html or "",
+                        eml_path=str(eml_path),
+                        hash=email_hash,
+                    )
+                    session.add(email_record)
+                    session.flush()
+
+                    attachments = extract_attachments_from_message(email_message)
+                    for filename, mime_type, data in attachments:
+                        save_attachment_for_email(email_record, filename, mime_type, data, session)
+
                     session.commit()
+                    synced += 1
                 except IntegrityError:
                     session.rollback()
+                    failed += 1
+                    errors.append(f"UID {uid}: duplicate / integrity error")
+                    logger.warning("Skipping UID %s: integrity error", uid)
                     continue
-                synced += 1
+                except Exception as exc:  # noqa: BLE001 - per-message guard
+                    session.rollback()
+                    failed += 1
+                    errors.append(f"UID {uid}: {exc}")
+                    logger.warning("Skipping UID %s after error: %s", uid, exc)
+                    continue
 
-            return {"synced": synced, "highest_uid": highest_uid}
+            # Post-sync highest UID, not the pre-sync value.
+            post_highest_uid = _fetch_highest_uid(session)
+            return {"synced": synced, "failed": failed, "errors": errors, "highest_uid": post_highest_uid}
         finally:
             mailbox.logout()

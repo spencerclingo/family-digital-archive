@@ -8,6 +8,7 @@ Base URL: `http://<backend-host>:8000` (configured via `BACKEND_HOST`/`BACKEND_P
 
 - `GET /emails`
   - Paginated list of emails. Supports search & filter query params (subject, sender, date, tags).
+  - Filters: `sender`, `recipient`, `folder`, `has_attachments`, `date_from`, `date_to` (ISO datetimes), `tag` (substring), `mime_type` (attachment MIME substring).
 
 - `GET /emails/{id}`
   - Return detailed email metadata and parsed bodies (`body_text`, `body_html`), attachments list, and `eml_path` pointing to the stored compressed file (example: `/archive/emails/2026/08/email-20260808-161621-1.eml.gz`).
@@ -21,16 +22,18 @@ Base URL: `http://<backend-host>:8000` (configured via `BACKEND_HOST`/`BACKEND_P
 
 - `GET /search`
   - Unified search across subject, body, OCR text, filenames. Uses SQLite FTS5.
+  - Also accepts `date_from`, `date_to`, `tag`, `mime_type` filters.
 
 - `POST /sync`
-  - Manually trigger an IMAP sync. Returns JSON with `synced` and `highest_uid`.
+  - Manually trigger an IMAP sync. Returns 202 `{"status": "started"}` immediately; the sync runs in a background task. Poll `GET /sync/status` for progress. Returns `{"status": "already_running"}` if a sync is already running.
 
 - `GET /sync/status`
-  - Optional endpoint to check background sync status/progress.
+  - Real sync state: `status` (`idle` / `running` / `error`), `started_at`, `finished_at`, `synced`, `failed`, `last_error`, `last_sync`, `highest_uid`, `email_count`, `attachment_count`.
 
 - `GET /stats` — Archive metrics (counts, storage used, last sync).
 - `GET /tags` & `POST /tags` — Tag management.
-- `POST /backup` — Trigger encrypted backup of DB + archive.
+- `POST /backup` — Trigger an encrypted backup of DB + archive. Returns a `.tar.gz.enc` file (Fernet encryption). The key is `BACKUP_ENCRYPTION_KEY` if set, otherwise a key generated on first use and stored at `<ARCHIVE_DIR>/backups/backup.key` (0600, excluded from backups). Without that key the backup cannot be restored.
+- `POST /backup/verify` — Decrypt a backup and list its tar members, without restoring anything. Body: `{"backup_path": "<path>"}`.
 
 ## Storage and Download Notes
 

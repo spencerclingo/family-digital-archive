@@ -85,7 +85,7 @@ def test_sync_imap_creates_email(monkeypatch):
     result = imap_module.sync_imap()
 
     assert result["synced"] == 1
-    assert result["highest_uid"] == 0
+    assert result["highest_uid"] == 1
 
 
 def test_sync_imap_stores_attachment(monkeypatch, tmp_path: Path):
@@ -117,7 +117,7 @@ def test_sync_imap_stores_attachment(monkeypatch, tmp_path: Path):
     result = imap_module.sync_imap()
 
     assert result["synced"] == 1
-    assert result["highest_uid"] == 0
+    assert result["highest_uid"] == 1
 
     archive_root = tmp_path / "archive"
     attachment_dir = archive_root / "attachments" / "txt"

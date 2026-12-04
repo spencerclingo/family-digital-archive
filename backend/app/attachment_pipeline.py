@@ -228,7 +228,12 @@ def save_attachment_for_email(email: Email, filename: str, mime_type: str, data:
     elif extension == "pdf":
         thumbnail_dir = ARCHIVE_DIR / "thumbnails"
         thumbnail_file = thumbnail_dir / f"{sha256_hash}.png"
-        thumbnail_path = _generate_pdf_thumbnail(attachment_path, thumbnail_file).as_posix()
+        try:
+            thumbnail_path = _generate_pdf_thumbnail(attachment_path, thumbnail_file).as_posix()
+        except Exception as exc:
+            # Like image thumbnails: a thumbnail failure must not abort sync.
+            logger.warning("Unable to generate PDF thumbnail for %s: %s", attachment_path, exc)
+            thumbnail_path = None
         extracted_text = _attachment_text_for_file(extension, attachment_path)
 
     attachment_record = Attachment(

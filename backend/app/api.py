@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import tarfile
 from datetime import datetime
 from pathlib import Path
 from typing import Generator
@@ -12,10 +11,12 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from .backup import create_encrypted_backup, verify_backup
 from .config import ARCHIVE_DIR
 from .database import SessionLocal
 from .models import Attachment, Email, Tag
 from .storage import ensure_safe_path
+from .sync_state import get_sync_state
 
 router = APIRouter()
 
@@ -129,22 +130,31 @@ def _format_storage_bytes(value: int) -> str:
     return f"{value:.1f} PB"
 
 
-def _create_backup_file() -> Path:
-    backup_dir = ARCHIVE_DIR / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
-    backup_path = backup_dir / f"backup-{timestamp}.tar.gz"
-    with tarfile.open(backup_path, "w:gz") as tar:
-        for root, _, files in os.walk(ARCHIVE_DIR):
-            path_root = Path(root)
-            relative_root = path_root.relative_to(ARCHIVE_DIR)
-            if relative_root.parts and relative_root.parts[0] == "backups":
-                continue
-            for file_name in files:
-                file_path = path_root / file_name
-                archive_name = file_path.relative_to(ARCHIVE_DIR)
-                tar.add(file_path, arcname=archive_name)
-    return backup_path
+def _highest_uid_numeric(session: Session) -> int:
+    # gmail_uid is String(255); order numerically in Python, not lexicographically.
+    highest = 0
+    for (uid,) in session.query(Email.gmail_uid).all():
+        try:
+            value = int(uid)
+        except (TypeError, ValueError):
+            continue
+        if value > highest:
+            highest = value
+    return highest
+
+
+def _apply_email_filters(query_builder, *, date_from=None, date_to=None, tag=None, mime_type=None):
+    if date_from is not None:
+        query_builder = query_builder.filter(Email.date_sent >= date_from)
+    if date_to is not None:
+        query_builder = query_builder.filter(Email.date_sent <= date_to)
+    if tag:
+        query_builder = query_builder.filter(Email.tags.any(Tag.name.ilike(f"%{tag}%")))
+    if mime_type:
+        query_builder = query_builder.filter(
+            Email.attachments.any(Attachment.mime_type.ilike(f"%{mime_type}%"))
+        )
+    return query_builder
 
 
 class TagCreateRequest(BaseModel):
@@ -161,6 +171,10 @@ def list_emails(
     recipient: str | None = None,
     folder: str | None = None,
     has_attachments: bool | None = None,
+    date_from: datetime | None = Query(None, description="Filter date_sent >= this ISO datetime"),
+    date_to: datetime | None = Query(None, description="Filter date_sent <= this ISO datetime"),
+    tag: str | None = Query(None, description="Filter by tag name (substring, case-insensitive)"),
+    mime_type: str | None = Query(None, description="Filter by attachment MIME type (substring)"),
     db: Session = Depends(get_db),
 ) -> dict:
     query_builder = db.query(Email)
@@ -180,6 +194,9 @@ def list_emails(
             query_builder = query_builder.filter(Email.attachments.any())
         else:
             query_builder = query_builder.filter(~Email.attachments.any())
+    query_builder = _apply_email_filters(
+        query_builder, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type
+    )
     total = query_builder.count()
     emails = (
         query_builder.order_by(Email.date_sent.desc())
@@ -193,6 +210,24 @@ def list_emails(
         "total": total,
         "emails": [_serialize_email_summary(email) for email in emails],
     }
+
+
+@router.get("/emails/{email_id}/download")
+def download_email(email_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    """Return the stored .eml.gz blob for an email, as documented in API.md."""
+    email = db.get(Email, email_id)
+    if not email:
+        raise HTTPException(status_code=404, detail="Email not found")
+    file_path = Path(email.eml_path)
+    safe_path = ensure_safe_path(file_path, [ARCHIVE_DIR])
+    if not safe_path.exists():
+        raise HTTPException(status_code=404, detail="Email file not found")
+    return FileResponse(
+        safe_path,
+        media_type="application/gzip",
+        filename=safe_path.name,
+        headers={"Content-Disposition": f'attachment; filename="{safe_path.name}"'},
+    )
 
 
 @router.get("/emails/{email_id}")
@@ -221,16 +256,22 @@ def search_archive(
     search_type: str = Query("all", pattern="^(all|email|attachment)$"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=MAX_PER_PAGE),
+    date_from: datetime | None = Query(None),
+    date_to: datetime | None = Query(None),
+    tag: str | None = Query(None),
+    mime_type: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> dict:
     response: dict[str, object] = {"query": q, "type": search_type}
     if search_type in {"all", "email"}:
         email_ids = _search_email_ids(db, q)
         if email_ids:
+            email_query = db.query(Email).filter(Email.id.in_(email_ids))
+            email_query = _apply_email_filters(
+                email_query, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type
+            )
             emails = (
-                db.query(Email)
-                .filter(Email.id.in_(email_ids))
-                .order_by(Email.date_sent.desc())
+                email_query.order_by(Email.date_sent.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
@@ -241,10 +282,13 @@ def search_archive(
     if search_type in {"all", "attachment"}:
         attachment_ids = _search_attachment_ids(db, q)
         if attachment_ids:
+            attachment_query = db.query(Attachment).filter(Attachment.id.in_(attachment_ids))
+            if mime_type:
+                attachment_query = attachment_query.filter(
+                    Attachment.mime_type.ilike(f"%{mime_type}%")
+                )
             attachments = (
-                db.query(Attachment)
-                .filter(Attachment.id.in_(attachment_ids))
-                .order_by(Attachment.id.desc())
+                attachment_query.order_by(Attachment.id.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
@@ -259,12 +303,25 @@ def search_archive(
 def get_sync_status(db: Session = Depends(get_db)) -> dict:
     email_count = db.query(Email).count()
     attachment_count = db.query(Attachment).count()
-    highest = db.query(Email).order_by(Email.gmail_uid.desc()).first()
-    last_sync = highest.archived_date if highest else None
+    highest_uid = _highest_uid_numeric(db)
+    state = get_sync_state()
+    # DB-derived last_sync is a fallback when the process has restarted
+    # and in-memory state was reset.
+    last = db.query(Email).order_by(Email.archived_date.desc()).first()
+    last_sync = state.get("last_sync") or (last.archived_date.isoformat() if last else None)
     return {
-        "status": "idle",
-        "last_sync": last_sync.isoformat() if last_sync else None,
-        "highest_uid": int(highest.gmail_uid) if highest else 0,
+        "status": state["status"],
+        "started_at": state["started_at"],
+        "finished_at": state["finished_at"],
+        "processed": state["processed"],
+        "synced": state["synced"],
+        "failed": state["failed"],
+        "last_error": state["last_error"],
+        "last_sync": last_sync,
+        # In-memory state and the DB should agree after a real sync;
+        # take the max so a state-only test / a DB row deleted after
+        # a sync does not hide the higher value.
+        "highest_uid": max(int(state.get("highest_uid") or 0), highest_uid),
         "email_count": email_count,
         "attachment_count": attachment_count,
     }
@@ -316,11 +373,29 @@ def create_tag(payload: TagCreateRequest, db: Session = Depends(get_db)) -> dict
     return {"id": tag.id, "name": tag.name, "email_ids": [email.id for email in tag.emails]}
 
 
+class BackupVerifyRequest(BaseModel):
+    backup_path: str
+
+
 @router.post("/backup")
 def create_backup() -> dict:
-    backup_path = _create_backup_file()
+    """Create a Fernet-encrypted backup (tar.gz.enc). See app/backup.py for key handling."""
+    backup_path = create_encrypted_backup()
     return {
         "status": "ok",
+        "encrypted": True,
+        "algorithm": "Fernet",
         "backup_path": str(backup_path),
         "file_name": backup_path.name,
     }
+
+
+@router.post("/backup/verify")
+def verify_backup_endpoint(payload: BackupVerifyRequest) -> dict:
+    """Decrypt a backup and list its tar members, without restoring anything."""
+    try:
+        return verify_backup(Path(payload.backup_path))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Backup file not found") from exc

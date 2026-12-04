@@ -184,6 +184,7 @@ def test_backup_endpoint_creates_archive(client: TestClient, tmp_path: Path):
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
-    assert data["backup_path"].endswith(".tar.gz")
+    assert data["encrypted"] is True
+    assert data["backup_path"].endswith(".tar.gz.enc")
     backup_file = Path(data["backup_path"])
     assert backup_file.exists()

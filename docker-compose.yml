@@ -7,7 +7,12 @@ services:
     env_file:
       - .env
     volumes:
+      # Shared archive data (the only /archive mount needed).
       - ./archive:/archive
+      # Source mount so uvicorn --reload in the Dockerfile actually
+      # picks up host edits. ./backend contains app/ and tests/, so
+      # /app/app/main.py is present in the container.
+      - ./backend:/app
     ports:
       - "8000:8000"
 
@@ -23,9 +28,11 @@ services:
     volumes:
       - ./frontend:/app
       - node_modules_frontend:/app/node_modules
+    # Note: the frontend does NOT mount /archive — it talks to the
+    # backend API only, so it has no need for direct archive access.
 
 volumes:
-  archive:
-    driver: local
+  # The old named `archive:` volume was declared but never used
+  # (the backend uses the ./archive bind mount above), so it was removed.
   node_modules_frontend:
     driver: local
