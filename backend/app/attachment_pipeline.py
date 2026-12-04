@@ -11,9 +11,10 @@ except ImportError:  # pragma: no cover
     pytesseract = None
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageOps
 except ImportError:  # pragma: no cover
     Image = None
+    ImageOps = None
 
 try:
     from pdf2image import convert_from_path
@@ -124,10 +125,51 @@ def _open_image(image_path: Path) -> Image.Image:
         raise
 
 
+def _normalize_image_for_ocr(image: Image.Image) -> Image.Image:
+    """Normalise any Pillow image to RGB/PNG before handing it to Tesseract.
+
+    pytesseract 0.3.13 raises TypeError('Unsupported image format/type')
+    for files Pillow reports in a format outside its SUPPORTED_FORMATS
+    (JPEG, PNG, TIFF, BMP, GIF, WEBP, PBM/PGM/PPM) — e.g. TGA or ICO,
+    even when the pixels are plain RGB. The old code only converted
+    non-RGB/L modes, so those files reached Tesseract with their original
+    format and OCR silently stored "". Forcing RGB + format "PNG" (which
+    pytesseract also defaults a format-less image to) makes every image
+    Tesseract can read from pixels acceptable.
+    """
+    if Image is None or ImageOps is None:
+        raise RuntimeError("Pillow is required for OCR image normalisation")
+    image = ImageOps.exif_transpose(image)
+    mode = image.mode
+    if mode in {"P", "PA", "RGBA", "LA", "RGBa"}:
+        rgba = image.convert("RGBA")
+        background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        image = Image.alpha_composite(background, rgba).convert("RGB")
+    elif mode == "CMYK":
+        image = image.convert("RGB")
+    elif mode in {"I", "I;16", "F"}:
+        # 16-bit / float greyscale: scale down to 8-bit first. (A lookup
+        # table, not a lambda: Pillow probes point() callables with a
+        # symbolic expression that int()/max()/min() cannot handle.)
+        if mode == "I;16":
+            image = image.point([v >> 8 for v in range(65536)])
+        image = image.convert("L").convert("RGB")
+    elif mode == "L":
+        image = image.convert("RGB")
+    elif mode != "RGB":
+        image = image.convert("RGB")
+    image.format = "PNG"
+    return image
+
+
 def _generate_image_thumbnail(image_path: Path, thumbnail_path: Path) -> Path:
     if Image is None:
         raise RuntimeError("Pillow is required for image thumbnail generation")
     image = _open_image(image_path)
+    normalized = _normalize_image_for_ocr(image)
+    if normalized is not image:
+        image.close()
+    image = normalized
     try:
         image.thumbnail((400, 400))
         thumbnail_path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,12 +194,18 @@ def _generate_pdf_thumbnail(pdf_path: Path, thumbnail_path: Path) -> Path:
 
 def extract_text_from_image(image_path: Path) -> str:
     with Image.open(image_path) as image:
-        if image.mode not in {"RGB", "L"}:
-            image = image.convert("RGB")
+        image.load()
+        normalized = _normalize_image_for_ocr(image)
         try:
-            return pytesseract.image_to_string(image)
+            return pytesseract.image_to_string(normalized)
         except TypeError as exc:
-            logger.warning("OCR skipped unsupported image type for %s: %s", image_path, exc)
+            logger.warning(
+                "OCR skipped unsupported image type for %s: mode=%s format=%s: %s",
+                image_path,
+                normalized.mode,
+                normalized.format,
+                exc,
+            )
             return ""
 
 
@@ -254,8 +302,13 @@ def save_attachment_for_email(email: Email, filename: str, mime_type: str, data:
 def process_pending_attachments() -> dict[str, int]:
     processed = 0
     with SessionLocal() as session:
+        # Retry attachments whose OCR text is "" as well as NULL: an
+        # unsupported-format image stores "" (not NULL) on first sync, so
+        # the old NULL-only filter never retried it on reprocess.
         pending = session.query(Attachment).filter(
-            (Attachment.thumbnail_path == None) | (Attachment.extracted_text == None)
+            (Attachment.thumbnail_path == None)
+            | (Attachment.extracted_text == None)
+            | (Attachment.extracted_text == "")
         ).all()
         for attachment in pending:
             file_path = Path(attachment.file_path)
