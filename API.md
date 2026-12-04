@@ -2,7 +2,15 @@
 
 This document summarizes the backend REST API and notes how `.eml.gz` files are stored and served.
 
-Base URL: `http://<backend-host>:8000` (configured via `BACKEND_HOST`/`BACKEND_PORT`).
+Base URL: `https://<archive-domain>` through Caddy. Direct backend port publication is disabled in Docker Compose.
+
+## Authentication
+
+- `POST /auth/login` — Accepts `{"password":"..."}` and creates an HTTP-only family session cookie.
+- `GET /auth/session` — Reports whether the current session is authenticated.
+- `POST /auth/logout` — Deletes the family session cookie.
+
+When `FAMILY_PASSWORD` is configured, API routes require a valid session cookie.
 
 ## Endpoints (summary)
 
@@ -46,6 +54,7 @@ Base URL: `http://<backend-host>:8000` (configured via `BACKEND_HOST`/`BACKEND_P
 - `GET /tags` & `POST /tags` — Tag management.
 - `POST /backup` — Trigger an encrypted backup of DB + archive. Returns a `.tar.gz.enc` file (Fernet encryption). The key is `BACKUP_ENCRYPTION_KEY` if set, otherwise a key generated on first use and stored at `<ARCHIVE_DIR>/backups/backup.key` (0600, excluded from backups). Without that key the backup cannot be restored.
 - `POST /backup/verify` — Decrypt a backup and list its tar members, without restoring anything. Body: `{"backup_path": "<path>"}`.
+- `POST /backup/restore` — Safely decrypt and extract a verified backup. Stop sync activity before restoration. Unsafe paths and links are rejected.
 
 ## Storage and Download Notes
 

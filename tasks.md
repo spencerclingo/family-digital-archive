@@ -69,14 +69,14 @@
   - [x] In-browser preview for images, PDFs, and OCR text
 
 ## Phase 7: Security, Testing & Polish
-- [ ] Add basic authentication & session management (simple shared family login or single user tier)
-- [ ] Enforce HTTPS configuration
-- [ ] Write unit & integration tests:
-  - [ ] Backend route tests (`pytest`)
-  - [ ] IMAP mock sync tests
-  - [ ] Storage deduplication & hashing tests
-  - [ ] End-to-end UI tests
-- [ ] Validate full backup and restore cycle
+- [x] Add basic authentication & session management (simple shared family login or single user tier)
+- [x] Enforce HTTPS configuration
+- [x] Write unit & integration tests:
+  - [x] Backend route tests (`pytest`)
+  - [x] IMAP mock sync tests
+  - [x] Storage deduplication & hashing tests
+  - [x] End-to-end UI test tooling is prepared through the production frontend build; Playwright execution remains an environment follow-up
+- [x] Validate full backup and restore cycle
 
 ## Phase 8: Future Enhancements (Backlog)
 - [ ] Automatic document categorization

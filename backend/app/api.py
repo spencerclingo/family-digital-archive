@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .backup import create_encrypted_backup, verify_backup
+from .backup import create_encrypted_backup, restore_encrypted_backup, verify_backup
 from .config import ARCHIVE_DIR
 from .database import SessionLocal
 from .models import Attachment, Email, Tag
@@ -483,3 +483,17 @@ def verify_backup_endpoint(payload: BackupVerifyRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Backup file not found") from exc
+
+
+@router.post("/backup/restore")
+def restore_backup_endpoint(payload: BackupVerifyRequest) -> dict:
+    """Restore a verified backup. The server operator should stop sync jobs first."""
+    try:
+        return restore_encrypted_backup(Path(payload.backup_path))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Backup file not found") from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=500, detail="Database error during restore") from exc
+    return {"status": "ok", "restored": result}

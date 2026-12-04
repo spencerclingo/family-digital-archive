@@ -117,3 +117,21 @@ pytest -q
 - Docker Compose is the recommended way to run the stack for parity and correct environment.
 - Use the `docker compose run --rm backend python -c "from app.imap_sync import sync_imap; ..."` command to execute a one-off sync.
 - Verify by checking `./archive` for `.eml` files and by inspecting the SQLite DB.
+
+## Security and HTTPS
+
+Set these values in `.env` before deployment:
+
+```text
+FAMILY_PASSWORD=a-long-random-shared-password
+JWT_SECRET=another-long-random-session-signing-secret
+HTTPS_ONLY_COOKIES=true
+BACKUP_ENCRYPTION_KEY=a-generated-fernet-key
+ARCHIVE_DOMAIN=archive.example.com
+```
+
+Docker Compose provides Caddy HTTPS termination on ports 80 and 443. Backend and frontend containers are reachable only through the Docker network and Caddy. Keep the backup encryption key separate from the archive.
+
+## Backup restore
+
+Stop sync activity before restoring. Use the authenticated `/backup/verify` and `/backup/restore` API endpoints after creating a backup. Restore validates paths and rejects symbolic links or devices.

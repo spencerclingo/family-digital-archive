@@ -19,6 +19,8 @@ GMAIL_IMAP_PORT: Final[int] = int(os.getenv("GMAIL_IMAP_PORT", "993"))
 GMAIL_IMAP_FOLDER: Final[str] = os.getenv("GMAIL_IMAP_FOLDER", "INBOX")
 SYNC_INTERVAL_MINUTES: Final[int] = int(os.getenv("SYNC_INTERVAL_MINUTES", "1440"))
 JWT_SECRET: Final[str] = os.getenv("JWT_SECRET", "replace-me-with-a-secure-random-string")
+FAMILY_PASSWORD: Final[str] = os.getenv("FAMILY_PASSWORD", "")
+HTTPS_ONLY_COOKIES: Final[bool] = os.getenv("HTTPS_ONLY_COOKIES", "false").strip().lower() in {"1", "true", "yes"}
 # Fernet key for encrypted backups (POST /backup). Generate with:
 #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 # If unset, the backup module generates a key on first use and stores it at

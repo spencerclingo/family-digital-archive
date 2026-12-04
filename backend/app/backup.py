@@ -126,3 +126,26 @@ def verify_backup(enc_path: Path) -> dict:
     with tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz") as tar:
         members = tar.getnames()
     return {"status": "ok", "encrypted": True, "algorithm": "Fernet", "members": members}
+
+
+def restore_encrypted_backup(enc_path: Path) -> dict:
+    """Decrypt and safely extract an encrypted backup over the archive root."""
+    safe = ensure_safe_path(Path(enc_path), [ARCHIVE_DIR])
+    try:
+        plain = _fernet().decrypt(safe.read_bytes())
+    except InvalidToken as exc:
+        raise ValueError("Backup cannot be decrypted with the current key") from exc
+
+    import io
+
+    extracted: list[str] = []
+    with tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz") as tar:
+        for member in tar.getmembers():
+            member_path = (ARCHIVE_DIR / member.name).resolve()
+            if member_path == ARCHIVE_DIR or ARCHIVE_DIR not in member_path.parents:
+                raise ValueError(f"Unsafe archive member: {member.name}")
+            if member.issym() or member.islnk() or member.isdev():
+                raise ValueError(f"Unsupported archive member: {member.name}")
+        tar.extractall(path=ARCHIVE_DIR, filter="data")
+        extracted = tar.getnames()
+    return {"status": "restored", "encrypted": True, "members": extracted}

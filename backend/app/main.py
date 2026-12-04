@@ -1,6 +1,8 @@
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from .auth import COOKIE_NAME, router as auth_router, verify_session
 from .database import init_db
 from .imap_sync import sync_imap
 from .attachment_pipeline import process_pending_attachments
@@ -11,6 +13,24 @@ from .sync_state import get_sync_state, set_error, set_finished, set_running
 from apscheduler.schedulers.background import BackgroundScheduler
 
 app = FastAPI(title="Family Digital Archive Backend")
+
+PUBLIC_PATHS = {"/", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+
+
+@app.middleware("http")
+async def require_family_session(request: Request, call_next):
+    path = request.url.path
+    from .config import FAMILY_PASSWORD
+    if not FAMILY_PASSWORD:
+        return await call_next(request)
+    if path in PUBLIC_PATHS or path.startswith("/auth/"):
+        return await call_next(request)
+    try:
+        verify_session(request.cookies.get(COOKIE_NAME))
+    except Exception:
+        return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -74,6 +94,7 @@ def shutdown_event() -> None:
 
 
 app.include_router(api_router)
+app.include_router(auth_router)
 
 
 @app.get("/")

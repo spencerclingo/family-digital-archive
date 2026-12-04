@@ -6,6 +6,7 @@
         <div class="flex items-center gap-5 text-sm font-semibold">
           <RouterLink to="/" class="text-slate-600 hover:text-sky-700">Dashboard</RouterLink>
           <RouterLink to="/search" class="text-slate-600 hover:text-sky-700">Search</RouterLink>
+          <button type="button" class="text-slate-600 hover:text-sky-700" @click="logout">Logout</button>
         </div>
       </nav>
     </header>
@@ -20,6 +21,12 @@ import { defineComponent } from 'vue'
 
 export default defineComponent({
   name: 'App',
+  methods: {
+    async logout() {
+      await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' })
+      window.location.assign('/login')
+    },
+  },
 })
 </script>
 

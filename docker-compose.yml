@@ -13,26 +13,37 @@ services:
       # picks up host edits. ./backend contains app/ and tests/, so
       # /app/app/main.py is present in the container.
       - ./backend:/app
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
 
   frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
     container_name: family-archive-frontend
+    expose:
+      - "80"
+
+  proxy:
+    image: caddy:2.10-alpine
+    container_name: family-archive-proxy
+    env_file:
+      - .env
     ports:
-      - "5173:5173"
-    environment:
-      - VITE_API_BASE_URL=
+      - "80:80"
+      - "443:443"
     volumes:
-      - ./frontend:/app
-      - node_modules_frontend:/app/node_modules
-    # Note: the frontend does NOT mount /archive — it talks to the
-    # backend API only, so it has no need for direct archive access.
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+      - frontend
 
 volumes:
   # The old named `archive:` volume was declared but never used
   # (the backend uses the ./archive bind mount above), so it was removed.
   node_modules_frontend:
     driver: local
+  caddy_data:
+  caddy_config:
