@@ -351,3 +351,159 @@ def test_bcrypt_family_password_hash_authenticates(tmp_path, monkeypatch):
 
     assert auth.verify_family_password("bcrypt-family-password") is True
     assert auth.verify_family_password("wrong-password") is False
+
+
+# Mocked-sync tombstone tests (Phase 7 final fixes). The DeletedEmail
+# tombstone is created on delete and sync_imap skips by UID and by hash;
+# these tests prove that behaviour end to end with a mocked IMAP server.
+# Verified discriminating: removing both tombstone checks from sync_imap
+# makes test_tombstone_blocks_sync_until_removed fail (the mail syncs
+# straight back in). Removing only the UID check does NOT fail it,
+# because the hash check is a redundant second defence.
+def _tombstone_raw_message(uid: str, subject: str) -> tuple[bytes, str]:
+    import hashlib
+    from email.message import EmailMessage
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = "sender@example.com"
+    message["To"] = "recipient@example.com"
+    message["Message-ID"] = f"<tombstone-{uid}@example.com>"
+    message["Date"] = "Fri, 4 Dec 2026 15:43:00 +0000"
+    message.set_content("Tombstone test body.")
+    raw = message.as_bytes()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+class _SingleMessageIMAP:
+    """Minimal IMAP stand-in that always offers one fixed message."""
+
+    def __init__(self, uid: str, raw: bytes):
+        self._uid = uid
+        self._raw = raw
+
+    def login(self, user, password):
+        return "OK", [b"Logged in"]
+
+    def select(self, folder):
+        return "OK", [b"1"]
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            return "OK", [self._uid.encode()]
+        if command == "FETCH":
+            return "OK", [(f"{self._uid} (RFC822 {{123}}".encode(), self._raw)]
+        return "NO", []
+
+    def logout(self):
+        return "OK", [b"Logged out"]
+
+
+def _seed_tombstone_email(engine, uid: str, email_hash: str) -> int:
+    from datetime import datetime
+
+    from app.models import Email
+    from sqlalchemy.orm import Session
+
+    with Session(engine) as db:
+        email = Email(
+            gmail_uid=uid,
+            gmail_message_id=f"<tombstone-{uid}@example.com>",
+            subject="Tombstone test mail",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="INBOX",
+            body_text="Tombstone test body.",
+            body_html="<p>Tombstone test body.</p>",
+            eml_path=f"/archive/emails/2026/12/tombstone-{uid}.eml.gz",
+            hash=email_hash,
+        )
+        db.add(email)
+        db.commit()
+        return email.id
+
+
+def test_tombstone_blocks_sync_until_removed(phase7_client, monkeypatch):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    import app.imap_sync as imap_sync
+    from app.config import ARCHIVE_DIR
+    from app.database import engine
+    from app.models import DeletedEmail, Email
+    from sqlalchemy.orm import Session
+
+    raw, email_hash = _tombstone_raw_message("9301", "Tombstone test mail")
+    email_id = _seed_tombstone_email(engine, "9301", email_hash)
+
+    response = phase7_client.request(
+        "DELETE", f"/emails/{email_id}/forever", json={"confirm": "DELETE FOREVER"}
+    )
+    assert response.status_code == 200
+    with Session(engine) as db:
+        assert db.query(Email).filter_by(id=email_id).first() is None
+        assert db.query(DeletedEmail).filter_by(gmail_uid="9301").first() is not None
+
+    monkeypatch.setattr(
+        imap_sync, "_connect_imap", lambda: _SingleMessageIMAP("9301", raw)
+    )
+    monkeypatch.setattr(imap_sync, "ARCHIVE_DIR", ARCHIVE_DIR)
+
+    result = imap_sync.sync_imap()
+    assert result["synced"] == 0
+    with Session(engine) as db:
+        assert db.query(Email).filter_by(gmail_uid="9301").first() is None
+
+    # Restoring a mail clears its tombstone; there is no restore endpoint
+    # for a permanently deleted mail, so clear it directly, as restore
+    # does for a soft-deleted one.
+    with Session(engine) as db:
+        db.query(DeletedEmail).filter_by(gmail_uid="9301").delete()
+        db.commit()
+
+    result = imap_sync.sync_imap()
+    assert result["synced"] == 1
+    with Session(engine) as db:
+        restored = db.query(Email).filter_by(gmail_uid="9301").first()
+        assert restored is not None
+        assert restored.subject == "Tombstone test mail"
+
+
+def test_soft_delete_restore_does_not_duplicate_on_sync(phase7_client, monkeypatch):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    import app.imap_sync as imap_sync
+    from app.config import ARCHIVE_DIR
+    from app.database import engine
+    from app.models import Email
+    from sqlalchemy.orm import Session
+
+    raw, email_hash = _tombstone_raw_message("9302", "Tombstone test mail")
+    email_id = _seed_tombstone_email(engine, "9302", email_hash)
+
+    deleted = phase7_client.request(
+        "DELETE", f"/emails/{email_id}", json={"confirm": "DELETE"}
+    )
+    assert deleted.status_code == 200
+
+    monkeypatch.setattr(
+        imap_sync, "_connect_imap", lambda: _SingleMessageIMAP("9302", raw)
+    )
+    monkeypatch.setattr(imap_sync, "ARCHIVE_DIR", ARCHIVE_DIR)
+
+    result = imap_sync.sync_imap()
+    assert result["synced"] == 0
+    with Session(engine) as db:
+        rows = db.query(Email).filter_by(gmail_uid="9302").all()
+        assert len(rows) == 1
+        assert rows[0].deleted_at is not None
+
+    restored = phase7_client.post(f"/emails/{email_id}/restore")
+    assert restored.status_code == 200
+
+    result = imap_sync.sync_imap()
+    assert result["synced"] == 0
+    with Session(engine) as db:
+        rows = db.query(Email).filter_by(gmail_uid="9302").all()
+        assert len(rows) == 1
+        assert rows[0].deleted_at is None

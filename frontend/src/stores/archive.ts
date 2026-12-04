@@ -10,7 +10,7 @@ export const useArchiveStore = defineStore('archive', {
     syncStatus: null as SyncStatus | null,
     recent: [] as EmailSummary[],
     recentPage: 1,
-    recentPerPage: 8 as number,
+    recentPerPage: 10 as number,
     recentTotal: 0,
     loading: false,
     error: '' as string,
