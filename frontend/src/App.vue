@@ -6,7 +6,7 @@
         <div class="flex items-center gap-5 text-sm font-semibold">
           <RouterLink to="/" class="text-slate-600 hover:text-sky-700">Dashboard</RouterLink>
           <RouterLink to="/search" class="text-slate-600 hover:text-sky-700">Search</RouterLink>
-          <button type="button" class="text-slate-600 hover:text-sky-700" @click="logout">Logout</button>
+          <button v-if="$route.name !== 'login'" type="button" class="text-slate-600 hover:text-sky-700" @click="logout">Logout</button>
         </div>
       </nav>
     </header>

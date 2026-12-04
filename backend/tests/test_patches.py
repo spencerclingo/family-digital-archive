@@ -41,6 +41,7 @@ def setup_test_db(tmp_path: Path, monkeypatch):
     import app.sync_state as sync_state_module
     import app.imap_sync as imap_module
     import app.attachment_pipeline as attachment_module
+    import app.auth as auth_module
 
     importlib.reload(config_module)
     importlib.reload(storage_module)
@@ -51,6 +52,7 @@ def setup_test_db(tmp_path: Path, monkeypatch):
     importlib.reload(imap_module)
     importlib.reload(attachment_module)
     importlib.reload(models_module)
+    importlib.reload(auth_module)
 
     monkeypatch.setattr(config_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
     monkeypatch.setattr(storage_module, "ARCHIVE_DIR", test_archive_dir, raising=False)
@@ -86,7 +88,9 @@ def setup_test_db(tmp_path: Path, monkeypatch):
 def client():
     from app.main import app
 
-    return TestClient(app, raise_server_exceptions=False)
+    test_client = TestClient(app, raise_server_exceptions=False)
+    test_client.post("/auth/login", json={"password": "pytest-family-password"})
+    return test_client
 
 
 def _insert_email(email_id_uid="100", subject="Test", date=None, **kwargs):

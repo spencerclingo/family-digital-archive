@@ -27,3 +27,15 @@ HTTPS_ONLY_COOKIES: Final[bool] = os.getenv("HTTPS_ONLY_COOKIES", "false").strip
 # <ARCHIVE_DIR>/backups/backup.key (0600, excluded from backups themselves).
 # That key must be kept safe — without it, encrypted backups cannot be restored.
 BACKUP_ENCRYPTION_KEY: Final[str] = os.getenv("BACKUP_ENCRYPTION_KEY", "")
+
+DEFAULT_JWT_SECRET = "replace-me-with-a-secure-random-string"
+
+
+def validate_auth_config() -> None:
+    missing: list[str] = []
+    if not FAMILY_PASSWORD:
+        missing.append("FAMILY_PASSWORD")
+    if not JWT_SECRET or JWT_SECRET == DEFAULT_JWT_SECRET:
+        missing.append("JWT_SECRET")
+    if missing:
+        raise RuntimeError("Fail closed: required authentication configuration is missing or invalid: " + ", ".join(missing))

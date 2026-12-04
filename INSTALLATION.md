@@ -135,3 +135,22 @@ Docker Compose provides Caddy HTTPS termination on ports 80 and 443. Backend and
 ## Backup restore
 
 Stop sync activity before restoring. Use the authenticated `/backup/verify` and `/backup/restore` API endpoints after creating a backup. Restore validates paths and rejects symbolic links or devices.
+
+## Required authentication configuration
+
+`FAMILY_PASSWORD` and `JWT_SECRET` are mandatory. The backend refuses to start or issue login sessions when either is missing or `JWT_SECRET` retains its public placeholder value.
+
+Generate separate secrets with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+After a backup restore, restart the container stack before accepting traffic:
+
+```bash
+docker compose restart backend
+```
+
+A pre-restore database copy is created under `/archive/backups/pre-restore-<timestamp>/archive.db`. Keep that snapshot until verification is complete.

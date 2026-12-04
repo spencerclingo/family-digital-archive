@@ -5,7 +5,6 @@ import base64
 import hashlib
 import hmac
 import json
-import secrets
 import time
 from typing import Any
 
@@ -54,12 +53,15 @@ def verify_session(token: str | None) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")
 
 
-def require_session(family_archive_session: str | None = Cookie(default=None, alias=COOKIE_NAME)) -> dict[str, Any]:
-    return verify_session(family_archive_session)
-
-
 @router.post("/login")
 def login(payload: LoginRequest, response: Response) -> dict:
+    from .config import validate_auth_config
+
+    try:
+        validate_auth_config()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     if not FAMILY_PASSWORD:
         raise HTTPException(status_code=503, detail="Family login password is not configured")
     if not hmac.compare_digest(payload.password, FAMILY_PASSWORD):

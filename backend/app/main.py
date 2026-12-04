@@ -14,16 +14,13 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 app = FastAPI(title="Family Digital Archive Backend")
 
-PUBLIC_PATHS = {"/", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+PUBLIC_PATHS = {"/", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/auth/login", "/auth/logout"}
 
 
 @app.middleware("http")
 async def require_family_session(request: Request, call_next):
     path = request.url.path
-    from .config import FAMILY_PASSWORD
-    if not FAMILY_PASSWORD:
-        return await call_next(request)
-    if path in PUBLIC_PATHS or path.startswith("/auth/"):
+    if path in PUBLIC_PATHS:
         return await call_next(request)
     try:
         verify_session(request.cookies.get(COOKIE_NAME))
@@ -34,7 +31,7 @@ async def require_family_session(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -81,6 +78,9 @@ def _run_sync_job() -> dict:
 
 @app.on_event("startup")
 def startup_event() -> None:
+    from .config import validate_auth_config
+
+    validate_auth_config()
     init_archive_directories()
     init_db()
     scheduler.add_job(_run_sync_job, "interval", minutes=SYNC_INTERVAL_MINUTES, id="sync_job", replace_existing=True)

@@ -25,8 +25,10 @@ def setup_test_db(tmp_path: Path, monkeypatch):
     import app.storage as storage_module
     import app.api as api_module
     import app.main as main_module
+    import app.auth as auth_module
 
     importlib.reload(config_module)
+    importlib.reload(auth_module)
     importlib.reload(storage_module)
     importlib.reload(db_module)
     importlib.reload(api_module)
@@ -50,7 +52,9 @@ def setup_test_db(tmp_path: Path, monkeypatch):
 def client():
     from app.main import app
 
-    return TestClient(app)
+    test_client = TestClient(app)
+    test_client.post("/auth/login", json={"password": "pytest-family-password"})
+    return test_client
 
 
 def test_get_emails_empty(client: TestClient):

@@ -41,9 +41,5 @@ services:
       - frontend
 
 volumes:
-  # The old named `archive:` volume was declared but never used
-  # (the backend uses the ./archive bind mount above), so it was removed.
-  node_modules_frontend:
-    driver: local
   caddy_data:
   caddy_config:

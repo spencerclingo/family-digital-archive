@@ -129,23 +129,62 @@ def verify_backup(enc_path: Path) -> dict:
 
 
 def restore_encrypted_backup(enc_path: Path) -> dict:
-    """Decrypt and safely extract an encrypted backup over the archive root."""
-    safe = ensure_safe_path(Path(enc_path), [ARCHIVE_DIR])
-    try:
-        plain = _fernet().decrypt(safe.read_bytes())
-    except InvalidToken as exc:
-        raise ValueError("Backup cannot be decrypted with the current key") from exc
-
+    """Verify, stage, snapshot, and restore an encrypted backup safely."""
     import io
+    import shutil
 
-    extracted: list[str] = []
-    with tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz") as tar:
-        for member in tar.getmembers():
-            member_path = (ARCHIVE_DIR / member.name).resolve()
-            if member_path == ARCHIVE_DIR or ARCHIVE_DIR not in member_path.parents:
-                raise ValueError(f"Unsafe archive member: {member.name}")
-            if member.issym() or member.islnk() or member.isdev():
-                raise ValueError(f"Unsupported archive member: {member.name}")
-        tar.extractall(path=ARCHIVE_DIR, filter="data")
-        extracted = tar.getnames()
-    return {"status": "restored", "encrypted": True, "members": extracted}
+    safe = ensure_safe_path(Path(enc_path), [ARCHIVE_DIR])
+    verification = verify_backup(safe)
+
+    staging = ARCHIVE_DIR / "backups" / f".restore-{now_utc_naive().strftime('%Y%m%d-%H%M%S')}"
+    staging.mkdir(parents=True, exist_ok=False)
+    snapshot_dir = ARCHIVE_DIR / "backups" / f"pre-restore-{now_utc_naive().strftime('%Y%m%d-%H%M%S')}"
+
+    try:
+        staged_archive = staging / "archive"
+        staged_archive.mkdir()
+        plain = _fernet().decrypt(safe.read_bytes())
+        with tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz") as tar:
+            members = tar.getmembers()
+            for member in members:
+                member_path = (staged_archive / member.name).resolve()
+                if staged_archive not in member_path.parents:
+                    raise ValueError(f"Unsafe archive member: {member.name}")
+                if member.issym() or member.islnk() or member.isdev():
+                    raise ValueError(f"Unsupported archive member: {member.name}")
+            tar.extractall(path=staged_archive, filter="data")
+
+        live_db = ARCHIVE_DIR / "database" / "archive.db"
+        snapshot_dir.mkdir(parents=True, exist_ok=False)
+        snapshot_db = snapshot_dir / "archive.db"
+        if live_db.exists():
+            shutil.copy2(live_db, snapshot_db)
+
+        if not any(staged_archive.iterdir()):
+            raise ValueError("Backup contains no restorable archive content")
+
+        try:
+            for source in staged_archive.rglob("*"):
+                relative = source.relative_to(staged_archive)
+                destination = (ARCHIVE_DIR / relative).resolve()
+                if ARCHIVE_DIR not in destination.parents:
+                    raise ValueError(f"Unsafe restore destination: {relative}")
+                if source.is_dir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                elif source.is_file():
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, destination)
+        except Exception:
+            if snapshot_db.exists():
+                shutil.copy2(snapshot_db, live_db)
+            raise
+
+        return {
+            "status": "restored",
+            "encrypted": True,
+            "members": verification["members"],
+            "snapshot": str(snapshot_db),
+            "restart_required": True,
+        }
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)

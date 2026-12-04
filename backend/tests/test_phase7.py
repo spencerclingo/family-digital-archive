@@ -14,6 +14,7 @@ def phase7_client(tmp_path, monkeypatch):
     monkeypatch.setenv("FAMILY_PASSWORD", "family-test-password")
     monkeypatch.setenv("JWT_SECRET", "phase7-test-secret")
     monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("HTTPS_ONLY_COOKIES", "false")
 
     import app.config as config
     import app.auth as auth
@@ -46,10 +47,60 @@ def test_login_cookie_and_protected_route(phase7_client):
     assert login.status_code == 200
     assert "family_archive_session" in login.cookies
 
-    assert phase7_client.get("/stats").status_code == 200
+    protected = phase7_client.get("/stats")
+    assert protected.status_code == 200
     assert phase7_client.get("/auth/session").status_code == 200
 
     assert phase7_client.post("/auth/logout").status_code == 200
+    assert phase7_client.get("/stats").status_code == 401
+
+
+def test_default_jwt_secret_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAMILY_PASSWORD", "valid-password")
+    monkeypatch.setenv("JWT_SECRET", "replace-me-with-a-secure-random-string")
+
+    import app.config as config
+    importlib.reload(config)
+
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        config.validate_auth_config()
+
+
+def test_missing_family_password_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAMILY_PASSWORD", "")
+    monkeypatch.setenv("JWT_SECRET", "valid-long-jwt-secret")
+
+    import app.config as config
+    importlib.reload(config)
+
+    with pytest.raises(RuntimeError, match="FAMILY_PASSWORD"):
+        config.validate_auth_config()
+
+
+def test_expired_session_cookie_is_rejected(phase7_client):
+    import app.auth as auth
+    import hashlib
+    import hmac
+
+    payload = auth._b64('{"sub":"family","exp":0}'.encode())
+    signature = hmac.new(auth.JWT_SECRET.encode(), payload.encode(), hashlib.sha256).digest()
+    expired = f"{payload}.{auth._b64(signature)}"
+
+    phase7_client.cookies.set(auth.COOKIE_NAME, expired)
+    assert phase7_client.get("/stats").status_code == 401
+
+
+def test_wrong_secret_session_is_rejected(phase7_client):
+    import app.auth as auth
+    import hashlib
+    import hmac
+    import json
+
+    payload = auth._b64(json.dumps({"sub": "family", "exp": 4102444800}, separators=(",", ":")).encode())
+    signature = hmac.new(b"wrong-secret", payload.encode(), hashlib.sha256).digest()
+    forged = f"{payload}.{auth._b64(signature)}"
+
+    phase7_client.cookies.set(auth.COOKIE_NAME, forged)
     assert phase7_client.get("/stats").status_code == 401
 
 
@@ -62,3 +113,47 @@ def test_restore_round_trip(phase7_client):
     restored = phase7_client.post("/backup/restore", json={"backup_path": str(backup_file)})
     assert restored.status_code == 200
     assert restored.json()["status"] == "restored"
+
+
+def test_restore_rejects_wrong_key(phase7_client, monkeypatch):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    created = phase7_client.post("/backup")
+    backup_file = Path(created.json()["backup_path"])
+
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("HTTPS_ONLY_COOKIES", "false")
+    import app.backup as backup
+    importlib.reload(backup)
+
+    response = phase7_client.post("/backup/restore", json={"backup_path": str(backup_file)})
+    assert response.status_code == 400
+
+
+def test_restore_rejects_outside_archive_path(phase7_client, tmp_path):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    outside = tmp_path / "outside.tar.gz.enc"
+    outside.write_bytes(b"not-a-backup")
+
+    response = phase7_client.post("/backup/restore", json={"backup_path": str(outside)})
+    assert response.status_code == 400 or response.status_code == 404
+
+
+def test_restore_rejects_unsafe_tar_member(phase7_client):
+    import io
+    import tarfile
+    import app.backup as backup
+
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    plain = io.BytesIO()
+    with tarfile.open(fileobj=plain, mode="w:gz") as tar:
+        unsafe = tarfile.TarInfo("../../outside.txt")
+        payload = b"unsafe"
+        unsafe.size = len(payload)
+        tar.addfile(unsafe, io.BytesIO(payload))
+
+    from app.config import ARCHIVE_DIR
+    enc_path = ARCHIVE_DIR / "backups" / "unsafe.tar.gz.enc"
+    enc_path.write_bytes(backup._fernet().encrypt(plain.getvalue()))
+
+    response = phase7_client.post("/backup/restore", json={"backup_path": str(enc_path)})
+    assert response.status_code == 400

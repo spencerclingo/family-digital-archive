@@ -37,7 +37,14 @@ async function login() {
       credentials: 'same-origin',
       body: JSON.stringify({ password: password.value }),
     })
-    if (!response.ok) throw new Error((await response.json()).detail || 'Login failed')
+    if (!response.ok) {
+      const contentType = response.headers.get('content-type') || ''
+      if (contentType.includes('application/json')) {
+        const body = await response.json()
+        throw new Error(body.detail || 'Login failed')
+      }
+      throw new Error(await response.text() || 'Login failed')
+    }
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     await router.replace(redirect)
   } catch (err) {

@@ -75,7 +75,7 @@
   - [x] Backend route tests (`pytest`)
   - [x] IMAP mock sync tests
   - [x] Storage deduplication & hashing tests
-  - [x] End-to-end UI test tooling is prepared through the production frontend build; Playwright execution remains an environment follow-up
+  - [x] End-to-end UI tests — Playwright: 2 passed against the Docker/Caddy stack after Chromium installation.
 - [x] Validate full backup and restore cycle
 
 ## Phase 8: Future Enhancements (Backlog)

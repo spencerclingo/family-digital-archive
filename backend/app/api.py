@@ -487,13 +487,21 @@ def verify_backup_endpoint(payload: BackupVerifyRequest) -> dict:
 
 @router.post("/backup/restore")
 def restore_backup_endpoint(payload: BackupVerifyRequest) -> dict:
-    """Restore a verified backup. The server operator should stop sync jobs first."""
+    """Verify and restore a backup after pausing scheduled synchronization."""
     try:
-        return restore_encrypted_backup(Path(payload.backup_path))
+        verify_backup(Path(payload.backup_path))
+        from .main import scheduler
+        scheduler_was_running = scheduler.running
+        if scheduler_was_running:
+            scheduler.pause()
+        try:
+            return restore_encrypted_backup(Path(payload.backup_path))
+        finally:
+            if scheduler_was_running:
+                scheduler.resume()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Backup file not found") from exc
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=500, detail="Database error during restore") from exc
-    return {"status": "ok", "restored": result}
