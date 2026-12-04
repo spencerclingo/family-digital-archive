@@ -54,6 +54,41 @@ test('dashboard trash cancellation sends no delete request', async ({ page }) =>
   expect(deleteRequests).toBe(0)
 })
 
+test('dashboard paginates and per-page selector shows all emails', async ({ page }) => {
+  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route('**/stats', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"total_emails":13,"total_attachments":0,"total_tags":0,"storage_bytes":0,"storage_human":"0.0 MB","last_sync":null}' }))
+  await page.route('**/sync/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"idle","started_at":null,"finished_at":null,"processed":0,"synced":0,"failed":0,"last_error":null,"last_sync":null,"highest_uid":13,"email_count":13,"attachment_count":0}' }))
+  await page.route('**/emails*', async route => {
+    const url = new URL(route.request().url())
+    const pageNum = Number(url.searchParams.get('page') ?? '1')
+    const perPage = Number(url.searchParams.get('per_page') ?? '8')
+    const all = Array.from({ length: 13 }, (_, i) => ({
+      id: i + 1, gmail_uid: String(i + 1), gmail_message_id: `<email${i + 1}@example.com>`,
+      subject: `Email ${i + 1}`, sender: 'sender@example.com', recipients: 'recipient@example.com',
+      forwarded_by: null, date_sent: '2026-12-01T00:00:00Z', archived_date: '2026-12-01T00:00:00Z',
+      folder: 'INBOX', attachment_count: 0, tags: [],
+    }))
+    const start = (pageNum - 1) * perPage
+    const emails = all.slice(start, start + perPage)
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ page: pageNum, per_page: perPage, total: 13, emails }) })
+  })
+
+  await page.goto('/')
+  await expect(page.getByText('Email 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('Email 9', { exact: true })).not.toBeVisible()
+  await expect(page.getByText('Page 1 of 2')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByText('Email 9', { exact: true })).toBeVisible()
+  await expect(page.getByText('Email 1', { exact: true })).not.toBeVisible()
+  await expect(page.getByText('Page 2 of 2')).toBeVisible()
+
+  await page.getByLabel('Emails per page').selectOption('50')
+  await expect(page.getByText('Email 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('Email 13', { exact: true })).toBeVisible()
+  await expect(page.getByText('Page 1 of 1')).toBeVisible()
+})
+
 test('search trash cancellation sends no delete request', async ({ page }) => {
   await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
   await page.route(/\/search\?.*/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"query":"Trash","type":"email","email_total":1,"emails":[{"id":102,"gmail_uid":"102","gmail_message_id":"<search@example.com>","subject":"Trash search result","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))

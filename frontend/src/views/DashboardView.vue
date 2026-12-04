@@ -44,6 +44,19 @@
             </button>
           </div>
         </div>
+        <footer v-if="recent.length > 0 || recentTotal > 0" class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-sm">
+          <label class="flex items-center gap-2 text-slate-600">Per page
+            <select :value="recentPerPage" aria-label="Emails per page" class="rounded border border-slate-300 px-2 py-1.5" @change="onPerPageChange">
+              <option v-for="option in perPageOptions" :key="option" :value="option">{{ option }}</option>
+            </select>
+          </label>
+          <div class="flex items-center gap-2">
+            <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="recentPage <= 1" @click="archive.goToRecentPage(recentPage - 1)">Previous</button>
+            <button v-for="page in pageNumbers" :key="page" :aria-current="page === recentPage ? 'page' : undefined" :class="['rounded border px-3 py-1.5', page === recentPage ? 'border-sky-700 bg-sky-700 font-semibold text-white' : 'border-slate-300']" @click="archive.goToRecentPage(page)">{{ page }}</button>
+            <span class="text-slate-500">Page {{ recentPage }} of {{ recentPageCount }}</span>
+            <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="recentPage >= recentPageCount" @click="archive.goToRecentPage(recentPage + 1)">Next</button>
+          </div>
+        </footer>
       </article>
 
       <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -78,12 +91,20 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useArchiveStore } from '../stores/archive'
+import { useArchiveStore, PER_PAGE_OPTIONS } from '../stores/archive'
 import type { EmailSummary } from '../types'
 
 const archive = useArchiveStore()
-const { stats, syncStatus, recent, loading, error } = storeToRefs(archive)
+const { stats, syncStatus, recent, recentPage, recentPerPage, recentTotal, recentPageCount, loading, error } = storeToRefs(archive)
 let pollTimer: number | undefined
+
+const perPageOptions = PER_PAGE_OPTIONS
+const pageNumbers = computed(() => Array.from({ length: recentPageCount.value }, (_, i) => i + 1))
+
+function onPerPageChange(event: Event) {
+  const value = Number((event.target as HTMLSelectElement).value)
+  void archive.setRecentPerPage(value)
+}
 
 const cards = computed(() => [
   { label: 'Emails', value: stats.value?.total_emails.toLocaleString() ?? '—' },
