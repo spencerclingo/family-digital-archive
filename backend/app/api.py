@@ -269,6 +269,14 @@ def get_email(email_id: int, db: Session = Depends(get_db)) -> dict:
     return _serialize_email_detail(email)
 
 
+@router.get("/attachments/{attachment_id}/details")
+def get_attachment_details(attachment_id: int, db: Session = Depends(get_db)) -> dict:
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return _serialize_attachment_summary(attachment)
+
+
 @router.get("/attachments/{attachment_id}")
 def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> FileResponse:
     attachment = db.get(Attachment, attachment_id)
@@ -281,6 +289,20 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> Fi
     return FileResponse(safe_path, media_type=attachment.mime_type, filename=attachment.filename)
 
 
+@router.get("/attachments/{attachment_id}/thumbnail")
+def download_attachment_thumbnail(attachment_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    if not attachment.thumbnail_path:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    thumbnail_path = Path(attachment.thumbnail_path)
+    safe_path = ensure_safe_path(thumbnail_path, [ARCHIVE_DIR])
+    if not safe_path.exists():
+        raise HTTPException(status_code=404, detail="Thumbnail file not found")
+    return FileResponse(safe_path, media_type="image/png", filename=safe_path.name)
+
+
 @router.get("/search")
 def search_archive(
     q: str = Query(..., min_length=1),
@@ -291,6 +313,7 @@ def search_archive(
     date_to: datetime | None = Query(None),
     tag: str | None = Query(None),
     mime_type: str | None = Query(None),
+    has_attachments: bool | None = Query(None),
     db: Session = Depends(get_db),
 ) -> dict:
     response: dict[str, object] = {"query": q, "type": search_type}
@@ -301,6 +324,11 @@ def search_archive(
             email_query = _apply_email_filters(
                 email_query, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type
             )
+            if has_attachments is not None:
+                if has_attachments:
+                    email_query = email_query.filter(Email.attachments.any())
+                else:
+                    email_query = email_query.filter(~Email.attachments.any())
             emails = (
                 email_query.order_by(Email.date_sent.desc())
                 .offset((page - 1) * per_page)

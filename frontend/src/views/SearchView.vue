@@ -1,0 +1,104 @@
+<template>
+  <main class="space-y-6">
+    <header>
+      <p class="text-sm font-semibold uppercase tracking-[0.2em] text-sky-700">Archive search</p>
+      <h1 class="mt-1 text-3xl font-bold text-slate-950">Search</h1>
+    </header>
+
+    <form class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" @submit.prevent="runSearch">
+      <div class="flex flex-col gap-3 sm:flex-row">
+        <input v-model="query" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-4 py-3 outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-100" type="search" placeholder="Search email, filenames, or OCR text" />
+        <button class="rounded-lg bg-sky-700 px-5 py-3 font-semibold text-white hover:bg-sky-800" type="submit">Search</button>
+      </div>
+      <div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <select v-model="searchType" class="rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="all">All results</option><option value="email">Emails</option><option value="attachment">Attachments</option></select>
+        <input v-model="dateFrom" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="date" aria-label="Date from" />
+        <input v-model="dateTo" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="date" aria-label="Date to" />
+        <input v-model="tag" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="text" placeholder="Tag" />
+        <input v-model="mimeType" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="text" placeholder="MIME type" />
+      </div>
+      <label class="mt-3 inline-flex items-center gap-2 text-sm text-slate-600"><input v-model="hasAttachments" type="checkbox" class="h-4 w-4 rounded border-slate-300" /> Has attachments</label>
+    </form>
+
+    <p v-if="error" class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{{ error }}</p>
+    <p v-if="loading" class="text-sm text-slate-500">Searching…</p>
+
+    <section v-if="searched && !loading" class="space-y-6">
+      <article v-if="showEmails" class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <header class="border-b border-slate-200 px-5 py-4 font-bold text-slate-900">Emails</header>
+        <div v-if="emails.length === 0" class="px-5 py-8 text-sm text-slate-500">No matching emails.</div>
+        <div v-else class="divide-y divide-slate-100">
+          <RouterLink v-for="email in emails" :key="email.id" :to="`/emails/${email.id}`" class="block px-5 py-4 hover:bg-slate-50">
+            <p class="font-semibold text-slate-900">{{ email.subject || '(No subject)' }}</p>
+            <p class="mt-1 text-sm text-slate-500">{{ email.sender }} · {{ formatDate(email.date_sent) }}</p>
+          </RouterLink>
+        </div>
+      </article>
+
+      <article v-if="showAttachments" class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <header class="border-b border-slate-200 px-5 py-4 font-bold text-slate-900">Attachments</header>
+        <div v-if="attachments.length === 0" class="px-5 py-8 text-sm text-slate-500">No matching attachments.</div>
+        <div v-else class="divide-y divide-slate-100">
+          <RouterLink v-for="attachment in attachments" :key="attachment.id" :to="`/attachments/${attachment.id}`" class="flex items-center justify-between gap-4 px-5 py-4 hover:bg-slate-50">
+            <div><p class="font-semibold text-slate-900">{{ attachment.filename }}</p><p class="mt-1 text-sm text-slate-500">{{ attachment.mime_type }}</p></div>
+            <span class="text-xs text-slate-400">{{ formatSize(attachment.size) }}</span>
+          </RouterLink>
+        </div>
+      </article>
+    </section>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { api } from '../api'
+import type { AttachmentSummary, EmailSummary, SearchResponse } from '../types'
+
+const query = ref('')
+const searchType = ref<'all' | 'email' | 'attachment'>('all')
+const dateFrom = ref('')
+const dateTo = ref('')
+const tag = ref('')
+const mimeType = ref('')
+const hasAttachments = ref(false)
+const searched = ref(false)
+const loading = ref(false)
+const error = ref('')
+const emails = ref<EmailSummary[]>([])
+const attachments = ref<AttachmentSummary[]>([])
+let timer: number | undefined
+
+const showEmails = computed(() => searchType.value !== 'attachment')
+const showAttachments = computed(() => searchType.value !== 'email')
+
+function formatDate(value: string | null) { return value ? new Date(value).toLocaleDateString() : 'Unknown date' }
+function formatSize(size: number) { return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB` }
+
+async function runSearch() {
+  if (!query.value.trim()) return
+  window.clearTimeout(timer)
+  loading.value = true
+  error.value = ''
+  const params = new URLSearchParams({ q: query.value.trim(), search_type: searchType.value, page: '1', per_page: '50' })
+  if (dateFrom.value) params.set('date_from', new Date(`${dateFrom.value}T00:00:00`).toISOString())
+  if (dateTo.value) params.set('date_to', new Date(`${dateTo.value}T23:59:59`).toISOString())
+  if (tag.value.trim()) params.set('tag', tag.value.trim())
+  if (mimeType.value.trim()) params.set('mime_type', mimeType.value.trim())
+  if (hasAttachments.value) params.set('has_attachments', 'true')
+  try {
+    const result = await api.search(params) as SearchResponse
+    emails.value = result.emails || []
+    attachments.value = result.attachments || []
+    searched.value = true
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'Search failed'
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(query, () => {
+  window.clearTimeout(timer)
+  if (query.value.trim().length >= 2) timer = window.setTimeout(runSearch, 350)
+})
+</script>

@@ -1,4 +1,5 @@
 from fastapi import BackgroundTasks, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from .database import init_db
 from .imap_sync import sync_imap
@@ -10,6 +11,14 @@ from .sync_state import get_sync_state, set_error, set_finished, set_running
 from apscheduler.schedulers.background import BackgroundScheduler
 
 app = FastAPI(title="Family Digital Archive Backend")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 scheduler = BackgroundScheduler()
 
