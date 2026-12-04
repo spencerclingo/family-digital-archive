@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { api } from '../api'
 import type { ArchiveStats, EmailSummary, SyncStatus } from '../types'
 
-export const PER_PAGE_OPTIONS = [8, 20, 50] as const
+export const PER_PAGE_OPTIONS = [10, 20, 50] as const
 
 export const useArchiveStore = defineStore('archive', {
   state: () => ({
