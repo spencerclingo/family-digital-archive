@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Generator
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .backup import create_encrypted_backup, verify_backup
@@ -30,6 +32,21 @@ def get_db() -> Generator[Session, None, None]:
 
 def _normalize_query(query: str) -> str:
     return query.replace('"', ' ').strip()
+
+
+def _fts_query(query: str) -> str:
+    """Build a safe FTS5 MATCH query from raw user input.
+
+    FTS5 treats characters such as ``-``, ``*``, ``^``, ``(``, ``)`` and
+    ``:`` as query syntax, so passing a hyphenated query like
+    ``archive-test`` straight to MATCH makes SQLite raise
+    ``no such column: test`` and the endpoint returns a 500. Split the
+    input into plain alphanumeric terms and join them with spaces
+    (implicit AND in FTS5), e.g. ``archive-sync-test-2026-12-04`` becomes
+    ``archive sync test 2026 12 04``. Returns "" when there are no terms.
+    """
+    terms = re.findall(r"\w+", query, flags=re.UNICODE)
+    return " ".join(terms)
 
 
 def _serialize_attachment_summary(attachment: Attachment) -> dict[str, object]:
@@ -80,36 +97,50 @@ def _serialize_email_detail(email: Email) -> dict[str, object]:
 
 def _search_email_ids(session: Session, query: str) -> list[int]:
     normalized = _normalize_query(query)
+    fts_query = _fts_query(query)
     email_ids: set[int] = set()
+    if fts_query:
+        try:
+            result = session.execute(
+                text("SELECT rowid FROM email_fts WHERE email_fts MATCH :query"),
+                {"query": fts_query},
+            )
+            email_ids.update([row[0] for row in result.fetchall()])
+        except SQLAlchemyError:
+            # A MATCH failure must never become a 500; treat it as no
+            # FTS matches and fall through to the tag search below.
+            session.rollback()
     if normalized:
-        result = session.execute(
-            text("SELECT rowid FROM email_fts WHERE email_fts MATCH :query"),
-            {"query": normalized},
-        )
-        email_ids.update([row[0] for row in result.fetchall()])
-        tag_result = session.execute(
-            text(
-                "SELECT DISTINCT e.id "
-                "FROM emails e "
-                "JOIN email_tag_association eta ON eta.email_id = e.id "
-                "JOIN tags t ON t.id = eta.tag_id "
-                "WHERE lower(t.name) LIKE lower(:tag_like)"
-            ),
-            {"tag_like": f"%{normalized}%"},
-        )
-        email_ids.update([row[0] for row in tag_result.fetchall()])
+        try:
+            tag_result = session.execute(
+                text(
+                    "SELECT DISTINCT e.id "
+                    "FROM emails e "
+                    "JOIN email_tag_association eta ON eta.email_id = e.id "
+                    "JOIN tags t ON t.id = eta.tag_id "
+                    "WHERE lower(t.name) LIKE lower(:tag_like)"
+                ),
+                {"tag_like": f"%{normalized}%"},
+            )
+            email_ids.update([row[0] for row in tag_result.fetchall()])
+        except SQLAlchemyError:
+            session.rollback()
     return list(email_ids)
 
 
 def _search_attachment_ids(session: Session, query: str) -> list[int]:
-    normalized = _normalize_query(query)
+    fts_query = _fts_query(query)
     attachment_ids: set[int] = set()
-    if normalized:
-        result = session.execute(
-            text("SELECT rowid FROM attachment_fts WHERE attachment_fts MATCH :query"),
-            {"query": normalized},
-        )
-        attachment_ids.update([row[0] for row in result.fetchall()])
+    if fts_query:
+        try:
+            result = session.execute(
+                text("SELECT rowid FROM attachment_fts WHERE attachment_fts MATCH :query"),
+                {"query": fts_query},
+            )
+            attachment_ids.update([row[0] for row in result.fetchall()])
+        except SQLAlchemyError:
+            # A MATCH failure must never become a 500; treat it as no matches.
+            session.rollback()
     return list(attachment_ids)
 
 

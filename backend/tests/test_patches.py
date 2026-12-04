@@ -385,3 +385,92 @@ def test_download_eml_gz(client: TestClient, tmp_path: Path):
     resp = client.get(f"/emails/{email_id}/download")
     assert resp.status_code == 200
     assert gzip.decompress(resp.content) == b"Subject: Hi\n\nHello"
+
+
+# 8. FTS5 search: hyphenated / special-character queries must not 500
+def test_search_hyphenated_query_returns_200_and_finds_email(client: TestClient):
+    email_id = _insert_email(
+        "500",
+        "Archive sync test",
+        body_text=(
+            "This is a test email to verify the archive sync still works. "
+            "Test phrase to search for after syncing: archive-sync-test-2026-12-04"
+        ),
+    )
+
+    # The exact queries that returned 500 before the fix (FTS5 treats '-'
+    # as query syntax, so the raw query raised "no such column: test").
+    for query in ("archive-test", "archive-sync-test-2026-12-04"):
+        resp = client.get("/search", params={"q": query})
+        assert resp.status_code == 200, query
+        found = [e["id"] for e in resp.json().get("emails", [])]
+        assert email_id in found, query
+
+    # Plain single-term search still works.
+    resp = client.get("/search", params={"q": "archive"})
+    assert resp.status_code == 200
+    assert email_id in [e["id"] for e in resp.json().get("emails", [])]
+
+
+def test_search_special_characters_do_not_500(client: TestClient):
+    _insert_email(
+        "501",
+        "Archive sync test",
+        body_text="archive-sync-test-2026-12-04",
+    )
+    for query in (
+        "archive*test",
+        "archive (test)",
+        '"archive-test"',
+        "archive:test",
+        "archive^test",
+        "---",
+        "!!!",
+    ):
+        resp = client.get("/search", params={"q": query})
+        assert resp.status_code == 200, query
+
+
+def test_emails_q_hyphenated_query_returns_200(client: TestClient):
+    email_id = _insert_email(
+        "502",
+        "Archive sync test",
+        body_text="archive-sync-test-2026-12-04",
+    )
+    resp = client.get("/emails", params={"query": "archive-test"})
+    assert resp.status_code == 200
+    assert email_id in [e["id"] for e in resp.json().get("emails", [])]
+
+
+def test_search_attachment_hyphenated_query_returns_200(client: TestClient):
+    from app.database import engine
+    from app.models import Attachment
+
+    email_id = _insert_email("503", "Attachment test", body_text="See attachment.")
+    with Session(engine) as session:
+        attachment = Attachment(
+            email_id=email_id,
+            filename="archive-sync-test-2026-12-04.txt",
+            extension="txt",
+            mime_type="text/plain",
+            size=10,
+            sha256="attachhyphen503" + "b" * 40,
+            file_path="/archive/attachments/txt/attachhyphen503.txt",
+            extracted_text="archive-sync-test-2026-12-04",
+        )
+        session.add(attachment)
+        session.commit()
+        attachment_id = attachment.id
+
+    resp = client.get(
+        "/search", params={"q": "archive-test", "search_type": "attachment"}
+    )
+    assert resp.status_code == 200
+    assert attachment_id in [a["id"] for a in resp.json().get("attachments", [])]
+
+    resp = client.get(
+        "/search",
+        params={"q": "archive-sync-test-2026-12-04", "search_type": "attachment"},
+    )
+    assert resp.status_code == 200
+    assert attachment_id in [a["id"] for a in resp.json().get("attachments", [])]
