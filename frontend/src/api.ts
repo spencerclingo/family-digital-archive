@@ -1,0 +1,26 @@
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+
+export function apiUrl(path: string): string {
+  if (API_BASE) return `${API_BASE}${path}`
+  return path
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(apiUrl(path), init)
+  if (!response.ok) {
+    const body = await response.text()
+    throw new Error(body || `Request failed with status ${response.status}`)
+  }
+  return response.json() as Promise<T>
+}
+
+export const api = {
+  stats: () => request('/stats'),
+  syncStatus: () => request('/sync/status'),
+  triggerSync: () => request('/sync', { method: 'POST' }),
+  emails: (params: URLSearchParams) => request(`/emails?${params}`),
+  email: (id: number) => request(`/emails/${id}`),
+  attachmentDetails: (id: number) => request(`/attachments/${id}/details`),
+  search: (params: URLSearchParams) => request(`/search?${params}`),
+  tags: () => request('/tags'),
+}

@@ -54,19 +54,19 @@
 - [x] `POST /backup`: Trigger encrypted database and archive backup
 
 ## Phase 6: Vue 3 + TypeScript Frontend
-- [ ] Set up Vue 3 + Vite + Tailwind CSS + Pinia project structure
-- [ ] Create **Dashboard View**:
-  - [ ] Archive statistics widgets (storage, last sync, status)
-  - [ ] Recent additions feed
-- [ ] Create **Global Search Interface**:
-  - [ ] Fast search bar targeting FTS5 endpoint
-  - [ ] Filters (date range, tag, MIME type, has attachments)
-- [ ] Create **Email Viewer View**:
-  - [ ] Render HTML/text body safely
-  - [ ] List attachments with preview thumbnails
-  - [ ] `.eml.gz` download button (serve original compressed `.eml`)
-- [ ] Create **Attachment Viewer Component**:
-  - [ ] In-browser preview for images, PDFs, and OCR text
+- [x] Set up Vue 3 + Vite + Tailwind CSS + Pinia project structure
+- [x] Create **Dashboard View**:
+  - [x] Archive statistics widgets (storage, last sync, status)
+  - [x] Recent additions feed
+- [x] Create **Global Search Interface**:
+  - [x] Fast search bar targeting FTS5 endpoint
+  - [x] Filters (date range, tag, MIME type, has attachments)
+- [x] Create **Email Viewer View**:
+  - [x] Render HTML/text body safely
+  - [x] List attachments with preview thumbnails
+  - [x] `.eml.gz` download button (serve original compressed `.eml`)
+- [x] Create **Attachment Viewer Component**:
+  - [x] In-browser preview for images, PDFs, and OCR text
 
 ## Phase 7: Security, Testing & Polish
 - [ ] Add basic authentication & session management (simple shared family login or single user tier)

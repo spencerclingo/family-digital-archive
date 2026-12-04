@@ -19,6 +19,7 @@ from .database import SessionLocal
 from .models import Attachment, Email, Tag
 from .storage import ensure_safe_path
 from .sync_state import get_sync_state
+from .timeutil import iso_utc, to_utc_naive
 
 router = APIRouter()
 
@@ -73,8 +74,8 @@ def _serialize_email_summary(email: Email) -> dict[str, object]:
         "sender": email.sender,
         "recipients": email.recipients,
         "forwarded_by": email.forwarded_by,
-        "date_sent": email.date_sent.isoformat() if email.date_sent else None,
-        "archived_date": email.archived_date.isoformat() if email.archived_date else None,
+        "date_sent": iso_utc(email.date_sent),
+        "archived_date": iso_utc(email.archived_date),
         "folder": email.folder,
         "attachment_count": len(email.attachments),
         "tags": [tag.name for tag in email.tags],
@@ -175,10 +176,13 @@ def _highest_uid_numeric(session: Session) -> int:
 
 
 def _apply_email_filters(query_builder, *, date_from=None, date_to=None, tag=None, mime_type=None):
+    # date_from/date_to may arrive aware (the frontend sends ISO with Z)
+    # while Email.date_sent is stored naive UTC; normalise first so the
+    # comparison is UTC-to-UTC instead of aware-to-naive.
     if date_from is not None:
-        query_builder = query_builder.filter(Email.date_sent >= date_from)
+        query_builder = query_builder.filter(Email.date_sent >= to_utc_naive(date_from))
     if date_to is not None:
-        query_builder = query_builder.filter(Email.date_sent <= date_to)
+        query_builder = query_builder.filter(Email.date_sent <= to_utc_naive(date_to))
     if tag:
         query_builder = query_builder.filter(Email.tags.any(Tag.name.ilike(f"%{tag}%")))
     if mime_type:
@@ -269,6 +273,14 @@ def get_email(email_id: int, db: Session = Depends(get_db)) -> dict:
     return _serialize_email_detail(email)
 
 
+@router.get("/attachments/{attachment_id}/details")
+def get_attachment_details(attachment_id: int, db: Session = Depends(get_db)) -> dict:
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return _serialize_attachment_summary(attachment)
+
+
 @router.get("/attachments/{attachment_id}")
 def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> FileResponse:
     attachment = db.get(Attachment, attachment_id)
@@ -278,7 +290,38 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> Fi
     safe_path = ensure_safe_path(file_path, [ARCHIVE_DIR])
     if not safe_path.exists():
         raise HTTPException(status_code=404, detail="Attachment file not found")
-    return FileResponse(safe_path, media_type=attachment.mime_type, filename=attachment.filename)
+    return FileResponse(
+        safe_path,
+        media_type=attachment.mime_type,
+        filename=attachment.filename,
+        content_disposition_type="attachment",
+    )
+
+
+@router.get("/attachments/{attachment_id}/preview")
+def preview_attachment(attachment_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    file_path = Path(attachment.file_path)
+    safe_path = ensure_safe_path(file_path, [ARCHIVE_DIR])
+    if not safe_path.exists():
+        raise HTTPException(status_code=404, detail="Attachment file not found")
+    return FileResponse(safe_path, media_type=attachment.mime_type)
+
+
+@router.get("/attachments/{attachment_id}/thumbnail")
+def download_attachment_thumbnail(attachment_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    if not attachment.thumbnail_path:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    thumbnail_path = Path(attachment.thumbnail_path)
+    safe_path = ensure_safe_path(thumbnail_path, [ARCHIVE_DIR])
+    if not safe_path.exists():
+        raise HTTPException(status_code=404, detail="Thumbnail file not found")
+    return FileResponse(safe_path, media_type="image/png", filename=safe_path.name)
 
 
 @router.get("/search")
@@ -291,6 +334,7 @@ def search_archive(
     date_to: datetime | None = Query(None),
     tag: str | None = Query(None),
     mime_type: str | None = Query(None),
+    has_attachments: bool | None = Query(None),
     db: Session = Depends(get_db),
 ) -> dict:
     response: dict[str, object] = {"query": q, "type": search_type}
@@ -301,6 +345,11 @@ def search_archive(
             email_query = _apply_email_filters(
                 email_query, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type
             )
+            if has_attachments is not None:
+                if has_attachments:
+                    email_query = email_query.filter(Email.attachments.any())
+                else:
+                    email_query = email_query.filter(~Email.attachments.any())
             emails = (
                 email_query.order_by(Email.date_sent.desc())
                 .offset((page - 1) * per_page)
@@ -309,6 +358,8 @@ def search_archive(
             )
         else:
             emails = []
+        email_total = email_query.count() if email_ids else 0
+        response["email_total"] = email_total
         response["emails"] = [_serialize_email_summary(email) for email in emails]
     if search_type in {"all", "attachment"}:
         attachment_ids = _search_attachment_ids(db, q)
@@ -326,6 +377,8 @@ def search_archive(
             )
         else:
             attachments = []
+        attachment_total = attachment_query.count() if attachment_ids else 0
+        response["attachment_total"] = attachment_total
         response["attachments"] = [_serialize_attachment_summary(attachment) for attachment in attachments]
     return response
 
@@ -339,11 +392,11 @@ def get_sync_status(db: Session = Depends(get_db)) -> dict:
     # DB-derived last_sync is a fallback when the process has restarted
     # and in-memory state was reset.
     last = db.query(Email).order_by(Email.archived_date.desc()).first()
-    last_sync = state.get("last_sync") or (last.archived_date.isoformat() if last else None)
+    last_sync = iso_utc(state.get("last_sync")) or iso_utc(last.archived_date if last else None)
     return {
         "status": state["status"],
-        "started_at": state["started_at"],
-        "finished_at": state["finished_at"],
+        "started_at": iso_utc(state["started_at"]),
+        "finished_at": iso_utc(state["finished_at"]),
         "processed": state["processed"],
         "synced": state["synced"],
         "failed": state["failed"],
@@ -371,7 +424,7 @@ def get_stats(db: Session = Depends(get_db)) -> dict:
         "total_tags": tag_count,
         "storage_bytes": storage_bytes,
         "storage_human": _format_storage_bytes(storage_bytes),
-        "last_sync": last.archived_date.isoformat() if last else None,
+        "last_sync": iso_utc(last.archived_date if last else None),
     }
 
 

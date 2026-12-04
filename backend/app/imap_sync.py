@@ -30,6 +30,7 @@ from .attachment_pipeline import extract_attachments_from_message, save_attachme
 from importlib import import_module
 from .models import Attachment, Email
 from .storage import compute_sha256, ensure_safe_path, safe_write_bytes
+from .timeutil import now_utc_naive, to_utc_naive
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -98,14 +99,19 @@ def _parse_email_message(raw_bytes: bytes) -> tuple[EmailMessage | object, str, 
     forwarded_by = _decode_header_value(message.get("From"))
     message_id = _decode_header_value(message.get("Message-ID"))
 
-    date_sent = datetime.utcnow()
+    date_sent = now_utc_naive()
     date_header = message.get("Date")
     if date_header:
         try:
-            date_sent = parsedate_to_datetime(date_header)
+            # parsedate_to_datetime keeps the header's offset, e.g.
+            # 15:43 +0000 or 10:47 -0500. Normalise to naive UTC before
+            # storing: the DB column is naive and the API serialises it
+            # as UTC (with a Z suffix). Storing the wall-clock time
+            # instead made UTC mail display 5h ahead in the browser.
+            date_sent = to_utc_naive(parsedate_to_datetime(date_header))
         except Exception:
-            # fallback to utcnow
-            date_sent = datetime.utcnow()
+            # fallback to now (UTC)
+            date_sent = now_utc_naive()
 
     # Prefer the EmailMessage helpers when available; otherwise walk parts
     try:
@@ -198,7 +204,7 @@ def sync_imap() -> dict[str, object]:
                         recipients=recipients,
                         forwarded_by=forwarded_by,
                         date_sent=date_sent,
-                        archived_date=datetime.utcnow(),
+                        archived_date=now_utc_naive(),
                         folder=GMAIL_IMAP_FOLDER,
                         body_text=body_text or "",
                         body_html=body_html or "",

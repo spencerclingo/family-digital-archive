@@ -474,3 +474,181 @@ def test_search_attachment_hyphenated_query_returns_200(client: TestClient):
     )
     assert resp.status_code == 200
     assert attachment_id in [a["id"] for a in resp.json().get("attachments", [])]
+
+
+# 9. Timezone: datetimes are stored naive UTC and serialised with a Z suffix
+# (regression for the bug where a Google mail dated 15:43 +0000 displayed
+# as 15:43 local time — 5h ahead in EST, in the future — because the
+# offset was stripped on ingest and isoformat() had no timezone marker).
+def _raw_email(date_header: str | None, subject: str = "TZ test") -> bytes:
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = "sender@example.com"
+    message["To"] = "recipient@example.com"
+    message["Message-ID"] = "<tz@example.com>"
+    if date_header is not None:
+        message["Date"] = date_header
+    message.set_content("Timezone test body.")
+    return message.as_bytes()
+
+
+def test_parse_utc_header_is_stored_as_utc_naive():
+    from app.imap_sync import _parse_email_message
+
+    _, _, _, _, _, date_sent, _, _, _ = _parse_email_message(
+        _raw_email("Fri, 4 Dec 2026 15:43:00 +0000")
+    )
+    assert date_sent.tzinfo is None
+    assert date_sent == datetime(2026, 12, 4, 15, 43, 0)
+
+
+def test_parse_minus0500_header_converts_to_utc():
+    from app.imap_sync import _parse_email_message
+
+    _, _, _, _, _, date_sent, _, _, _ = _parse_email_message(
+        _raw_email("Fri, 4 Dec 2026 10:47:26 -0500")
+    )
+    assert date_sent.tzinfo is None
+    assert date_sent == datetime(2026, 12, 4, 15, 47, 26)
+
+
+def test_parse_naive_header_is_treated_as_utc():
+    from app.imap_sync import _parse_email_message
+
+    _, _, _, _, _, date_sent, _, _, _ = _parse_email_message(
+        _raw_email("Fri, 4 Dec 2026 15:43:00")
+    )
+    assert date_sent.tzinfo is None
+    assert date_sent == datetime(2026, 12, 4, 15, 43, 0)
+
+
+def test_parse_missing_or_invalid_date_falls_back_to_utc_now():
+    from app.imap_sync import _parse_email_message
+    from app.timeutil import now_utc_naive
+
+    before = now_utc_naive()
+    _, _, _, _, _, date_sent, _, _, _ = _parse_email_message(_raw_email(None))
+    after = now_utc_naive()
+    assert date_sent.tzinfo is None
+    assert before <= date_sent <= after
+
+    _, _, _, _, _, date_sent, _, _, _ = _parse_email_message(
+        _raw_email("not a date at all")
+    )
+    assert date_sent.tzinfo is None
+    assert now_utc_naive() - date_sent < timedelta(minutes=1)
+
+
+def test_api_serialises_dates_with_z_suffix(client: TestClient):
+    from app.timeutil import iso_utc, to_utc_naive
+
+    assert iso_utc(datetime(2026, 12, 4, 15, 43, 0)) == "2026-12-04T15:43:00Z"
+    assert (
+        iso_utc(datetime(2026, 12, 4, 10, 47, 26, tzinfo=__import__("datetime").timezone(timedelta(hours=-5))))
+        == "2026-12-04T15:47:26Z"
+    )
+    assert to_utc_naive(datetime(2026, 12, 4, 10, 47, 26, tzinfo=__import__("datetime").timezone(timedelta(hours=-5)))) == datetime(
+        2026, 12, 4, 15, 47, 26
+    )
+
+    # A UTC-header mail and a -0500 mail, both seeded as stored (naive UTC).
+    utc_id = _insert_email("600", "UTC mail", date=datetime(2026, 12, 4, 15, 43, 0))
+    est_id = _insert_email("601", "EST mail", date=datetime(2026, 12, 4, 15, 47, 26))
+
+    resp = client.get(f"/emails/{utc_id}")
+    assert resp.status_code == 200
+    assert resp.json()["date_sent"] == "2026-12-04T15:43:00Z"
+    assert resp.json()["archived_date"].endswith("Z")
+
+    resp = client.get(f"/emails/{est_id}")
+    assert resp.json()["date_sent"] == "2026-12-04T15:47:26Z"
+
+
+def test_sync_status_and_stats_last_sync_have_z_suffix(client: TestClient):
+    import app.sync_state as sync_state
+
+    _insert_email("602", "Sync status TZ", date=datetime(2026, 12, 4, 15, 43, 0))
+    sync_state.set_finished(synced=1, failed=0, highest_uid=602)
+
+    resp = client.get("/sync/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["last_sync"].endswith("Z")
+    assert body["finished_at"].endswith("Z")
+
+    resp = client.get("/stats")
+    assert resp.status_code == 200
+    assert resp.json()["last_sync"].endswith("Z")
+
+
+def test_date_filter_accepts_aware_z_values(client: TestClient):
+    _insert_email("603", "Old TZ", date=datetime(2025, 1, 1))
+    new_id = _insert_email("604", "New TZ", date=datetime(2026, 6, 1))
+
+    # The frontend sends ISO with Z; the filter must compare UTC-to-UTC.
+    resp = client.get("/emails", params={"date_from": "2026-01-01T00:00:00Z"})
+    assert resp.status_code == 200
+    assert [e["id"] for e in resp.json()["emails"]] == [new_id]
+
+    resp = client.get(
+        "/emails",
+        params={"date_from": "2026-01-01T00:00:00Z", "date_to": "2026-12-31T23:59:59Z"},
+    )
+    assert [e["id"] for e in resp.json()["emails"]] == [new_id]
+
+
+def test_mocked_sync_ingest_normalises_date_to_utc(monkeypatch, client: TestClient):
+    import app.imap_sync as imap_module
+
+    class DummyIMAP:
+        def login(self, user, password):
+            return "OK", [b"Logged in"]
+
+        def select(self, folder):
+            return "OK", [b"1"]
+
+        def uid(self, command, *args):
+            if command == "SEARCH":
+                return "OK", [b"1"]
+            if command == "FETCH":
+                return "OK", [
+                    (b"1 (RFC822 {123}", _raw_email("Fri, 4 Dec 2026 15:43:00 +0000"))
+                ]
+            return "NO", []
+
+        def logout(self):
+            return "OK", [b"Logged out"]
+
+    monkeypatch.setattr(imap_module, "_connect_imap", lambda: DummyIMAP())
+    result = imap_module.sync_imap()
+    assert result["synced"] == 1
+
+    resp = client.get("/emails")
+    assert resp.status_code == 200
+    emails = resp.json()["emails"]
+    assert len(emails) == 1
+    # 15:43 UTC, not 15:43 local — serialised with Z so the browser
+    # converts it to the viewer's timezone instead of reading it as local.
+    assert emails[0]["date_sent"] == "2026-12-04T15:43:00Z"
+    assert emails[0]["archived_date"].endswith("Z")
+
+
+def test_update_email_works_and_keeps_fts_in_sync(client: TestClient):
+    # Regression: the email_au FTS trigger used the FTS5 'delete' INSERT,
+    # which fails with "SQL logic error" in this SQLite build, so ANY
+    # UPDATE on emails aborted. The trigger now uses DELETE FROM.
+    from app.database import engine
+    from app.models import Email
+    from sqlalchemy.orm import Session
+
+    eid = _insert_email("901", "orig", date=datetime(2026, 1, 1))
+    with Session(engine) as session:
+        e = session.get(Email, eid)
+        e.subject = "changed"
+        session.commit()
+        assert session.get(Email, eid).subject == "changed"
+    resp = client.get("/search", params={"q": "changed"})
+    assert resp.status_code == 200
+    assert eid in [e["id"] for e in resp.json().get("emails", [])]
+    resp = client.get("/search", params={"q": "orig"})
+    assert eid not in [e["id"] for e in resp.json().get("emails", [])]
