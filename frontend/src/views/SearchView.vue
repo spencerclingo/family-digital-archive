@@ -33,6 +33,11 @@
             <p class="mt-1 text-sm text-slate-500">{{ email.sender }} · {{ formatDate(email.date_sent) }}</p>
           </RouterLink>
         </div>
+        <footer v-if="emailTotal > perPage" class="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm">
+          <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="emailPage <= 1" @click="changeEmailPage(emailPage - 1)">Previous</button>
+          <span class="text-slate-500">Page {{ emailPage }} of {{ emailPageCount(emailTotal) }}</span>
+          <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="emailPage >= emailPageCount(emailTotal)" @click="changeEmailPage(emailPage + 1)">Next</button>
+        </footer>
       </article>
 
       <article v-if="showAttachments" class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -44,6 +49,11 @@
             <span class="text-xs text-slate-400">{{ formatSize(attachment.size) }}</span>
           </RouterLink>
         </div>
+        <footer v-if="attachmentTotal > perPage" class="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm">
+          <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="attachmentPage <= 1" @click="changeAttachmentPage(attachmentPage - 1)">Previous</button>
+          <span class="text-slate-500">Page {{ attachmentPage }} of {{ emailPageCount(attachmentTotal) }}</span>
+          <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="attachmentPage >= emailPageCount(attachmentTotal)" @click="changeAttachmentPage(attachmentPage + 1)">Next</button>
+        </footer>
       </article>
     </section>
   </main>
@@ -66,6 +76,11 @@ const loading = ref(false)
 const error = ref('')
 const emails = ref<EmailSummary[]>([])
 const attachments = ref<AttachmentSummary[]>([])
+const emailPage = ref(1)
+const attachmentPage = ref(1)
+const emailTotal = ref(0)
+const attachmentTotal = ref(0)
+const perPage = 20
 let timer: number | undefined
 
 const showEmails = computed(() => searchType.value !== 'attachment')
@@ -73,28 +88,59 @@ const showAttachments = computed(() => searchType.value !== 'email')
 
 function formatDate(value: string | null) { return value ? new Date(value).toLocaleDateString() : 'Unknown date' }
 function formatSize(size: number) { return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB` }
+function emailPageCount(total: number) { return Math.max(1, Math.ceil(total / perPage)) }
 
 async function runSearch() {
   if (!query.value.trim()) return
   window.clearTimeout(timer)
   loading.value = true
   error.value = ''
-  const params = new URLSearchParams({ q: query.value.trim(), search_type: searchType.value, page: '1', per_page: '50' })
+  const activePage = searchType.value === 'attachment' ? attachmentPage.value : emailPage.value
+  const params = new URLSearchParams({ q: query.value.trim(), search_type: searchType.value, page: String(activePage), per_page: String(perPage) })
   if (dateFrom.value) params.set('date_from', new Date(`${dateFrom.value}T00:00:00`).toISOString())
   if (dateTo.value) params.set('date_to', new Date(`${dateTo.value}T23:59:59`).toISOString())
   if (tag.value.trim()) params.set('tag', tag.value.trim())
   if (mimeType.value.trim()) params.set('mime_type', mimeType.value.trim())
   if (hasAttachments.value) params.set('has_attachments', 'true')
   try {
-    const result = await api.search(params) as SearchResponse
-    emails.value = result.emails || []
-    attachments.value = result.attachments || []
+    if (searchType.value === 'all') {
+      const emailParams = new URLSearchParams(params)
+      emailParams.set('search_type', 'email')
+      emailParams.set('page', String(emailPage.value))
+      const attachmentParams = new URLSearchParams(params)
+      attachmentParams.set('search_type', 'attachment')
+      attachmentParams.set('page', String(attachmentPage.value))
+      const [emailResult, attachmentResult] = await Promise.all([
+        api.search(emailParams) as Promise<SearchResponse>,
+        api.search(attachmentParams) as Promise<SearchResponse>,
+      ])
+      emails.value = emailResult.emails || []
+      attachments.value = attachmentResult.attachments || []
+      emailTotal.value = emailResult.email_total || 0
+      attachmentTotal.value = attachmentResult.attachment_total || 0
+    } else {
+      const result = await api.search(params) as SearchResponse
+      emails.value = result.emails || []
+      attachments.value = result.attachments || []
+      emailTotal.value = result.email_total || 0
+      attachmentTotal.value = result.attachment_total || 0
+    }
     searched.value = true
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Search failed'
   } finally {
     loading.value = false
   }
+}
+
+function changeEmailPage(page: number) {
+  emailPage.value = page
+  void runSearch()
+}
+
+function changeAttachmentPage(page: number) {
+  attachmentPage.value = page
+  void runSearch()
 }
 
 watch(query, () => {

@@ -8,8 +8,8 @@
 
     <section class="grid gap-6 lg:grid-cols-[2fr_1fr]">
       <article class="min-h-96 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-sm">
-        <img v-if="isImage" :src="downloadUrl" :alt="attachment.filename" class="mx-auto max-h-[75vh] object-contain" />
-        <iframe v-else-if="isPdf" :src="downloadUrl" title="PDF preview" class="h-[70vh] w-full"></iframe>
+        <img v-if="isImage" :src="previewUrl" :alt="attachment.filename" class="mx-auto max-h-[75vh] object-contain" />
+        <iframe v-else-if="isPdf" :src="previewUrl" title="PDF preview" class="h-[70vh] w-full border-0"></iframe>
         <pre v-else-if="attachment.extracted_text" class="whitespace-pre-wrap p-5 text-sm leading-6 text-slate-700">{{ attachment.extracted_text }}</pre>
         <div v-else class="flex min-h-96 items-center justify-center px-6 text-center text-sm text-slate-500">Preview unavailable. Use Download to open this file.</div>
       </article>
@@ -26,7 +26,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { apiUrl } from '../api'
+import { api, apiUrl } from '../api'
 import type { AttachmentSummary } from '../types'
 
 const props = defineProps<{ id: string }>()
@@ -38,6 +38,7 @@ const downloadUrl = computed(() => apiUrl(`/attachments/${props.id}`))
 const emailLink = computed(() => attachment.value ? `/emails/${attachment.value.email_id}` : '/')
 const isImage = computed(() => attachment.value?.mime_type.startsWith('image/') || false)
 const isPdf = computed(() => attachment.value?.mime_type.includes('pdf') || false)
+const previewUrl = computed(() => apiUrl(`/attachments/${props.id}/preview`))
 
 function formatSize(size: number) { return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB` }
 
@@ -45,9 +46,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const response = await fetch(apiUrl(`/attachments/${props.id}/details`))
-    if (!response.ok) throw new Error(`Unable to load attachment details: ${response.status}`)
-    attachment.value = await response.json() as AttachmentSummary
+    attachment.value = await api.attachmentDetails(Number(props.id)) as AttachmentSummary
   } catch (err) { error.value = err instanceof Error ? err.message : 'Attachment not found' } finally { loading.value = false }
 }
 

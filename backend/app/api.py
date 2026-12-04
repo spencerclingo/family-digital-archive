@@ -286,7 +286,24 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> Fi
     safe_path = ensure_safe_path(file_path, [ARCHIVE_DIR])
     if not safe_path.exists():
         raise HTTPException(status_code=404, detail="Attachment file not found")
-    return FileResponse(safe_path, media_type=attachment.mime_type, filename=attachment.filename)
+    return FileResponse(
+        safe_path,
+        media_type=attachment.mime_type,
+        filename=attachment.filename,
+        content_disposition_type="attachment",
+    )
+
+
+@router.get("/attachments/{attachment_id}/preview")
+def preview_attachment(attachment_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    file_path = Path(attachment.file_path)
+    safe_path = ensure_safe_path(file_path, [ARCHIVE_DIR])
+    if not safe_path.exists():
+        raise HTTPException(status_code=404, detail="Attachment file not found")
+    return FileResponse(safe_path, media_type=attachment.mime_type)
 
 
 @router.get("/attachments/{attachment_id}/thumbnail")
@@ -337,6 +354,8 @@ def search_archive(
             )
         else:
             emails = []
+        email_total = email_query.count() if email_ids else 0
+        response["email_total"] = email_total
         response["emails"] = [_serialize_email_summary(email) for email in emails]
     if search_type in {"all", "attachment"}:
         attachment_ids = _search_attachment_ids(db, q)
@@ -354,6 +373,8 @@ def search_archive(
             )
         else:
             attachments = []
+        attachment_total = attachment_query.count() if attachment_ids else 0
+        response["attachment_total"] = attachment_total
         response["attachments"] = [_serialize_attachment_summary(attachment) for attachment in attachments]
     return response
 

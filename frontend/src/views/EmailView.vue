@@ -24,7 +24,7 @@
       <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <RouterLink v-for="attachment in email.attachments" :key="attachment.id" :to="`/attachments/${attachment.id}`" class="overflow-hidden rounded-lg border border-slate-200 hover:border-sky-300 hover:shadow-sm">
           <div class="flex h-36 items-center justify-center bg-slate-100">
-            <img v-if="isPreviewableImage(attachment.mime_type)" :src="apiUrl(`/attachments/${attachment.id}/thumbnail`)" :alt="attachment.filename" class="h-full w-full object-cover" @error="($event.currentTarget as HTMLImageElement).style.display='none'" />
+            <img v-if="attachment.thumbnail_path" :src="apiUrl(`/attachments/${attachment.id}/thumbnail`)" :alt="attachment.filename" class="h-full w-full object-cover" @error="($event.currentTarget as HTMLImageElement).style.display='none'" />
             <span v-else class="text-3xl font-bold text-slate-400">{{ attachment.extension.toUpperCase() || 'FILE' }}</span>
           </div>
           <div class="p-3"><p class="truncate font-semibold text-slate-900">{{ attachment.filename }}</p><p class="mt-1 text-xs text-slate-500">{{ formatSize(attachment.size) }}</p></div>

@@ -20,6 +20,7 @@ export const api = {
   triggerSync: () => request('/sync', { method: 'POST' }),
   emails: (params: URLSearchParams) => request(`/emails?${params}`),
   email: (id: number) => request(`/emails/${id}`),
+  attachmentDetails: (id: number) => request(`/attachments/${id}/details`),
   search: (params: URLSearchParams) => request(`/search?${params}`),
   tags: () => request('/tags'),
 }

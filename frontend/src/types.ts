@@ -73,6 +73,8 @@ export interface EmailPage {
 export interface SearchResponse {
   query: string
   type: 'all' | 'email' | 'attachment'
+  email_total?: number
+  attachment_total?: number
   emails?: EmailSummary[]
   attachments?: AttachmentSummary[]
 }

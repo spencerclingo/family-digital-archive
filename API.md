@@ -18,11 +18,23 @@ Base URL: `http://<backend-host>:8000` (configured via `BACKEND_HOST`/`BACKEND_P
   - If you prefer to provide the raw `.eml` to the client, the endpoint can decompress the `.eml.gz` server-side and return `Content-Type: message/rfc822` with the uncompressed bytes.
 
 - `GET /attachments/{id}`
-  - Download or stream the attachment file (images, PDFs, etc.).
+  - Download the attachment file with `Content-Disposition: attachment` (images, PDFs, etc.).
+
+- `GET /attachments/{id}/preview`
+  - Stream the attachment inline for browser previews (especially PDFs and images).
+  - Returns `404` when the attachment or stored file does not exist.
+
+- `GET /attachments/{id}/thumbnail`
+  - Stream a generated PNG thumbnail when one exists.
+  - Returns `404` when the attachment has no thumbnail.
+
+- `GET /attachments/{id}/details`
+  - Return attachment metadata: filename, extension, MIME type, size, SHA-256 hash, thumbnail path, OCR text, email ID, and download URL.
 
 - `GET /search`
-  - Unified search across subject, body, OCR text, filenames. Uses SQLite FTS5.
-  - Also accepts `date_from`, `date_to`, `tag`, `mime_type` filters.
+  - Unified search across subject, body, OCR text, filenames, and tags. Uses SQLite FTS5.
+  - Query parameters: `q`, `search_type` (`all`, `email`, or `attachment`), `page`, `per_page`, `date_from`, `date_to`, `tag`, `mime_type`, and `has_attachments`.
+  - The response may include `emails`, `attachments`, `email_total`, and `attachment_total` for frontend pagination.
 
 - `POST /sync`
   - Manually trigger an IMAP sync. Returns 202 `{"status": "started"}` immediately; the sync runs in a background task. Poll `GET /sync/status` for progress. Returns `{"status": "already_running"}` if a sync is already running.

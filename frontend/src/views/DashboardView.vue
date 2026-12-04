@@ -54,15 +54,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api } from '../api'
-import type { ArchiveStats, EmailSummary, SyncStatus } from '../types'
+import { computed, onMounted, onUnmounted } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useArchiveStore } from '../stores/archive'
 
-const stats = ref<ArchiveStats | null>(null)
-const syncStatus = ref<SyncStatus | null>(null)
-const recent = ref<EmailSummary[]>([])
-const loading = ref(true)
-const error = ref('')
+const archive = useArchiveStore()
+const { stats, syncStatus, recent, loading, error } = storeToRefs(archive)
 let pollTimer: number | undefined
 
 const cards = computed(() => [
@@ -78,48 +75,23 @@ function formatDate(value: string | null | undefined) {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString()
 }
 
-async function load() {
-  loading.value = true
-  error.value = ''
-  try {
-    const [nextStats, nextStatus, emailPage] = await Promise.all([
-      api.stats() as Promise<ArchiveStats>,
-      api.syncStatus() as Promise<SyncStatus>,
-      api.emails(new URLSearchParams({ page: '1', per_page: '8' })),
-    ])
-    stats.value = nextStats
-    syncStatus.value = nextStatus
-    recent.value = (emailPage as { emails: EmailSummary[] }).emails
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Unable to load dashboard'
-  } finally {
-    loading.value = false
-  }
-}
-
 async function refreshSyncStatus() {
-  try {
-    syncStatus.value = await api.syncStatus() as SyncStatus
-    if (syncStatus.value.status !== 'running') {
-      window.clearInterval(pollTimer)
-      pollTimer = undefined
-      await load()
-    }
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Unable to check sync status'
+  const status = await archive.refreshSyncStatus()
+  if (status && status.status !== 'running') {
+    window.clearInterval(pollTimer)
+    pollTimer = undefined
+    await archive.loadDashboard()
   }
 }
 
 async function startSync() {
-  try {
-    await api.triggerSync()
-    await refreshSyncStatus()
+  await archive.startSync()
+  await refreshSyncStatus()
+  if (syncStatus.value?.status === 'running') {
     pollTimer = window.setInterval(refreshSyncStatus, 2000)
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Unable to start sync'
   }
 }
 
-onMounted(load)
+onMounted(archive.loadDashboard)
 onUnmounted(() => window.clearInterval(pollTimer))
 </script>

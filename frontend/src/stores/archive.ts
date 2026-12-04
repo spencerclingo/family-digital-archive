@@ -1,33 +1,49 @@
 import { defineStore } from 'pinia'
+import { api } from '../api'
+import type { ArchiveStats, EmailSummary, SyncStatus } from '../types'
 
-export interface ArchiveStats {
-  total_emails: number
-  total_attachments: number
-  total_tags: number
-  storage_human: string
-  last_sync: string | null
-}
-
-// Minimal store for the Phase 6 dashboard; views will fill this in.
 export const useArchiveStore = defineStore('archive', {
   state: () => ({
     stats: null as ArchiveStats | null,
+    syncStatus: null as SyncStatus | null,
+    recent: [] as EmailSummary[],
     loading: false,
-    error: null as string | null,
+    error: '' as string,
   }),
   actions: {
-    async loadStats() {
+    async loadDashboard() {
       this.loading = true
-      this.error = null
+      this.error = ''
       try {
-        const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
-        const res = await fetch(`${base}/stats`)
-        if (!res.ok) throw new Error(`Stats request failed: ${res.status}`)
-        this.stats = (await res.json()) as ArchiveStats
+        const [stats, syncStatus, emailPage] = await Promise.all([
+          api.stats() as Promise<ArchiveStats>,
+          api.syncStatus() as Promise<SyncStatus>,
+          api.emails(new URLSearchParams({ page: '1', per_page: '8' })),
+        ])
+        this.stats = stats
+        this.syncStatus = syncStatus
+        this.recent = (emailPage as { emails: EmailSummary[] }).emails
       } catch (err) {
-        this.error = err instanceof Error ? err.message : String(err)
+        this.error = err instanceof Error ? err.message : 'Unable to load dashboard'
       } finally {
         this.loading = false
+      }
+    },
+    async refreshSyncStatus() {
+      try {
+        this.syncStatus = await api.syncStatus() as SyncStatus
+        return this.syncStatus
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : 'Unable to check sync status'
+        return null
+      }
+    },
+    async startSync() {
+      try {
+        await api.triggerSync()
+        await this.refreshSyncStatus()
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : 'Unable to start sync'
       }
     },
   },
