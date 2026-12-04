@@ -28,10 +28,17 @@
         <header class="border-b border-slate-200 px-5 py-4 font-bold text-slate-900">Emails</header>
         <div v-if="emails.length === 0" class="px-5 py-8 text-sm text-slate-500">No matching emails.</div>
         <div v-else class="divide-y divide-slate-100">
-          <RouterLink v-for="email in emails" :key="email.id" :to="`/emails/${email.id}`" class="block px-5 py-4 hover:bg-slate-50">
-            <p class="font-semibold text-slate-900">{{ email.subject || '(No subject)' }}</p>
-            <p class="mt-1 text-sm text-slate-500">{{ email.sender }} · {{ formatDate(email.date_sent) }}</p>
-          </RouterLink>
+          <div v-for="email in emails" :key="email.id" class="flex items-center gap-3 px-5 py-4 hover:bg-slate-50">
+            <RouterLink :to="`/emails/${email.id}`" class="min-w-0 flex-1">
+              <p class="font-semibold text-slate-900">{{ email.subject || '(No subject)' }}</p>
+              <p class="mt-1 text-sm text-slate-500">{{ email.sender }} · {{ formatDate(email.date_sent) }}</p>
+            </RouterLink>
+            <button type="button" aria-label="Trash" title="Move to Trash" class="shrink-0 rounded border border-red-300 p-2 text-red-700 hover:bg-red-50" @click="openTrash(email)">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4" aria-hidden="true">
+                <path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v5" /><path d="M14 11v5" />
+              </svg>
+            </button>
+          </div>
         </div>
         <footer v-if="emailTotal > perPage" class="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm">
           <button class="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-40" :disabled="emailPage <= 1" @click="changeEmailPage(emailPage - 1)">Previous</button>
@@ -56,6 +63,21 @@
         </footer>
       </article>
     </section>
+
+    <div v-if="trashEmail" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" @click.self="cancelTrash" @keydown.esc="cancelTrash">
+      <div class="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+        <h2 class="text-xl font-bold">Move email to Trash?</h2>
+        <p class="mt-3 text-sm">{{ trashEmail.subject || '(No subject)' }} — {{ trashEmail.sender || 'Unknown sender' }}</p>
+        <p class="mt-2 text-sm text-slate-600">This hides the email locally and keeps it for recovery. It does not delete anything from Gmail.</p>
+        <label class="mt-5 block text-sm font-semibold">Type DELETE
+          <input v-model="trashConfirm" class="mt-2 w-full rounded border border-slate-300 px-3 py-2" />
+        </label>
+        <div class="mt-6 flex justify-end gap-3">
+          <button class="rounded border border-slate-300 px-4 py-2" @click="cancelTrash">Cancel</button>
+          <button class="rounded bg-red-700 px-4 py-2 font-semibold text-white disabled:opacity-40" :disabled="trashConfirm !== 'DELETE' || trashBusy" @click="confirmTrash">Move to Trash</button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>
 
@@ -81,6 +103,9 @@ const attachmentPage = ref(1)
 const emailTotal = ref(0)
 const attachmentTotal = ref(0)
 const perPage = 20
+const trashEmail = ref<EmailSummary | null>(null)
+const trashConfirm = ref('')
+const trashBusy = ref(false)
 let timer: number | undefined
 
 const showEmails = computed(() => searchType.value !== 'attachment')
@@ -141,6 +166,31 @@ function changeEmailPage(page: number) {
 function changeAttachmentPage(page: number) {
   attachmentPage.value = page
   void runSearch()
+}
+
+function openTrash(email: EmailSummary) {
+  trashEmail.value = email
+  trashConfirm.value = ''
+}
+
+function cancelTrash() {
+  trashEmail.value = null
+  trashConfirm.value = ''
+}
+
+async function confirmTrash() {
+  if (!trashEmail.value || trashConfirm.value !== 'DELETE') return
+  trashBusy.value = true
+  try {
+    await api.deleteEmail(trashEmail.value.id)
+    trashEmail.value = null
+    trashConfirm.value = ''
+    await runSearch()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'Unable to move email to Trash'
+  } finally {
+    trashBusy.value = false
+  }
 }
 
 watch(query, () => {

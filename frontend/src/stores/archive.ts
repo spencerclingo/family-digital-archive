@@ -46,5 +46,9 @@ export const useArchiveStore = defineStore('archive', {
         this.error = err instanceof Error ? err.message : 'Unable to start sync'
       }
     },
+    async moveToTrash(emailId: number) {
+      await api.deleteEmail(emailId)
+      await this.loadDashboard()
+    },
   },
 })
