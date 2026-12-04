@@ -7,7 +7,7 @@
 
     <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 class="font-bold text-slate-900">Trash</h2>
-      <p class="mt-1 text-sm text-slate-500">Restore deleted emails or permanently purge them.</p>
+      <p class="mt-1 text-sm text-slate-500">Restore deleted emails or permanently purge them manually. Trash is not auto-purged.</p>
       <div class="mt-4 divide-y divide-slate-100">
         <div v-for="email in trash" :key="email.id" class="flex items-center justify-between gap-4 py-3">
           <div><p class="font-semibold">{{ email.subject || '(No subject)' }}</p><p class="text-xs text-slate-500">{{ email.sender }}</p></div>

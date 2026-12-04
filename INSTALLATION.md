@@ -138,7 +138,15 @@ Stop sync activity before restoring. Use the authenticated `/backup/verify` and 
 
 ## Required authentication configuration
 
-`FAMILY_PASSWORD` and `JWT_SECRET` are mandatory. The backend refuses to start or issue login sessions when either is missing or `JWT_SECRET` retains its public placeholder value.
+`FAMILY_PASSWORD_HASH` (recommended) or `FAMILY_PASSWORD` plus `JWT_SECRET` are required. The backend refuses to start or issue login sessions when credentials are missing or `JWT_SECRET` retains its public placeholder value.
+
+To migrate from plaintext, generate a bcrypt hash and store only the hash in `.env`:
+
+```bash
+python -c "from passlib.hash import bcrypt; print(bcrypt.hash('your-strong-family-password'))"
+```
+
+Set `FAMILY_PASSWORD_HASH` to the generated `$2b$...` value, remove `FAMILY_PASSWORD`, and restart the backend.
 
 Generate separate secrets with:
 
@@ -154,3 +162,5 @@ docker compose restart backend
 ```
 
 A pre-restore database copy is created under `/archive/backups/pre-restore-<timestamp>/archive.db`. Keep that snapshot until verification is complete.
+
+**Trash retention**: Trash is manual-only. Emails remain in Trash until restored or permanently deleted from Maintenance. There is no scheduled automatic purge.

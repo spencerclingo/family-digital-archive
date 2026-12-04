@@ -1,6 +1,7 @@
 from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from .auth import COOKIE_NAME, router as auth_router, verify_session
 from .database import init_db
@@ -123,24 +124,36 @@ def reprocess_attachments() -> dict:
     return {"status": "ok", "result": result}
 
 
+class ResetDatabaseRequest(BaseModel):
+    confirm: str
+
+
 @app.post("/admin/reset-database")
-def reset_database(background_tasks: BackgroundTasks, confirm: str = "") -> dict:
+def reset_database(background_tasks: BackgroundTasks, request: ResetDatabaseRequest | None = None) -> dict:
     from fastapi import HTTPException
     from pathlib import Path
     import shutil
 
     if get_sync_state()["status"] == "running":
         raise HTTPException(status_code=409, detail="Cannot reset while a sync is running")
-
-    if confirm != "RESET":
+    if request is None:
+        raise HTTPException(status_code=400, detail="Confirmation text must be RESET")
+    if request.confirm != "RESET":
         raise HTTPException(status_code=400, detail="Confirmation text must be RESET")
 
+    db_path = None
+    snapshot_dir = None
+    scheduler_paused = False
     try:
-        from .backup import create_encrypted_backup
+        from .backup import create_encrypted_backup, verify_backup
         from .database import engine, init_db
         from .config import DEFAULT_DATABASE_PATH
 
         backup_path = create_encrypted_backup()
+        verification = verify_backup(backup_path)
+        if verification.get("status") != "ok":
+            raise HTTPException(status_code=500, detail="Encrypted backup verification failed")
+
         db_path = Path(DEFAULT_DATABASE_PATH)
         if not db_path.exists():
             raise HTTPException(status_code=500, detail="Database file was not found")
@@ -148,20 +161,30 @@ def reset_database(background_tasks: BackgroundTasks, confirm: str = "") -> dict
         timestamp = __import__("datetime").datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
         snapshot_dir = db_path.parent / "pre-reset" / timestamp
         snapshot_dir.mkdir(parents=True, exist_ok=False)
-
         for suffix in ("", "-wal", "-shm"):
             source = Path(str(db_path) + suffix)
             if source.exists():
                 shutil.copy2(source, snapshot_dir / source.name)
 
-        scheduler.pause()
+        if scheduler.running:
+            scheduler.pause()
+            scheduler_paused = True
         engine.dispose()
         for suffix in ("", "-wal", "-shm"):
             candidate = Path(str(db_path) + suffix)
             if candidate.exists():
                 candidate.unlink()
 
-        init_db()
+        try:
+            init_db()
+        except Exception:
+            for suffix in ("", "-wal", "-shm"):
+                snapshot = snapshot_dir / (db_path.name + suffix)
+                if snapshot.exists():
+                    db_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(snapshot, Path(str(db_path) + suffix))
+            raise
+
         set_finished(synced=0, failed=0, highest_uid=0)
         background_tasks.add_task(_run_sync_job)
         return {
@@ -175,5 +198,5 @@ def reset_database(background_tasks: BackgroundTasks, confirm: str = "") -> dict
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database reset failed: {exc}") from exc
     finally:
-        if scheduler.paused:
+        if scheduler_paused:
             scheduler.resume()

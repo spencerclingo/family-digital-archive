@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 def phase7_client(tmp_path, monkeypatch):
     archive = tmp_path / "archive"
     monkeypatch.setenv("ARCHIVE_DIR", str(archive))
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{archive / 'database' / 'test.db'}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{archive / 'database' / 'archive.db'}")
     monkeypatch.setenv("FAMILY_PASSWORD", "family-test-password")
     monkeypatch.setenv("JWT_SECRET", "phase7-test-secret")
     monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -195,7 +195,7 @@ def test_reset_requires_confirmation_and_rejects_running_sync(phase7_client):
 
     import app.sync_state as sync_state
     sync_state.set_running()
-    running = phase7_client.post("/admin/reset-database", params={"confirm": "RESET"})
+    running = phase7_client.post("/admin/reset-database", json={"confirm": "RESET"})
     assert running.status_code == 409
     sync_state.set_finished(synced=0, failed=0, highest_uid=0)
 
@@ -204,3 +204,97 @@ def test_permanent_delete_requires_confirmation(phase7_client):
     phase7_client.post("/auth/login", json={"password": "family-test-password"})
     response = phase7_client.request("DELETE", "/emails/999999/forever", json={"confirm": "wrong"})
     assert response.status_code == 400
+
+
+def test_reset_requires_authentication(phase7_client):
+    response = phase7_client.post("/admin/reset-database", json={"confirm": "RESET"})
+    assert response.status_code == 401
+
+
+def test_permanent_delete_creates_tombstone(phase7_client):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    from app.database import engine
+    from app.models import Email, DeletedEmail
+    from sqlalchemy.orm import Session
+    from datetime import datetime
+
+    with Session(engine) as db:
+        email = Email(gmail_uid="9101", gmail_message_id="<permanent@example.com>", subject="Permanent", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path="/archive/emails/2026/12/permanent.eml.gz", hash="b" * 64)
+        db.add(email)
+        db.commit()
+        email_id = email.id
+
+    response = phase7_client.request("DELETE", f"/emails/{email_id}/forever", json={"confirm": "DELETE FOREVER"})
+    assert response.status_code == 200
+    with Session(engine) as db:
+        assert db.query(Email).filter_by(id=email_id).first() is None
+        tombstone = db.query(DeletedEmail).filter_by(gmail_uid="9101").first()
+        assert tombstone is not None
+        assert tombstone.hash == "b" * 64
+
+
+def test_restore_removes_tombstone(phase7_client):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    from app.database import engine
+    from app.models import Email, DeletedEmail
+    from sqlalchemy.orm import Session
+    from datetime import datetime
+
+    with Session(engine) as db:
+        email = Email(gmail_uid="9102", gmail_message_id="<restore@example.com>", subject="Restore", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path="/archive/emails/2026/12/restore.eml.gz", hash="c" * 64)
+        db.add(email)
+        db.commit()
+        email_id = email.id
+
+    phase7_client.request("DELETE", f"/emails/{email_id}", json={"confirm": "DELETE"})
+    with Session(engine) as db:
+        assert db.query(DeletedEmail).filter_by(gmail_uid="9102").first() is not None
+
+    assert phase7_client.post(f"/emails/{email_id}/restore").status_code == 200
+    with Session(engine) as db:
+        assert db.query(DeletedEmail).filter_by(gmail_uid="9102").first() is None
+
+
+def test_successful_reset_creates_empty_db(phase7_client, monkeypatch):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    import app.main as main
+    from app.database import engine
+    from app.models import Email
+    from sqlalchemy.orm import Session
+    from datetime import datetime
+
+    with Session(engine) as db:
+        db.add(Email(gmail_uid="9201", gmail_message_id="<reset@example.com>", subject="Reset", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path="/archive/reset.eml.gz", hash="d" * 64))
+        db.commit()
+
+    def mock_refetch():
+        with Session(engine) as db:
+            db.add(Email(gmail_uid="9202", gmail_message_id="<refetched@example.com>", subject="Refetched", sender="sender@example.com", recipients="recipient@example.com", forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(), folder="INBOX", body_text="body", body_html="<p>body</p>", eml_path="/archive/refetched.eml.gz", hash="e" * 64))
+            db.commit()
+        return {"synced": 1, "highest_uid": 9202}
+
+    monkeypatch.setattr(main, "_run_sync_job", mock_refetch)
+    response = phase7_client.post("/admin/reset-database", json={"confirm": "RESET"})
+    assert response.status_code == 200, response.json()
+    assert response.json()["status"] == "reset"
+
+    with Session(engine) as db:
+        assert db.query(Email).filter_by(gmail_uid="9201").first() is None
+        assert db.query(Email).filter_by(gmail_uid="9202").first() is not None
+
+
+def test_bcrypt_family_password_hash_authenticates(tmp_path, monkeypatch):
+    from passlib.hash import bcrypt
+
+    password_hash = bcrypt.hash("bcrypt-family-password")
+    monkeypatch.setenv("FAMILY_PASSWORD", "")
+    monkeypatch.setenv("FAMILY_PASSWORD_HASH", password_hash)
+    monkeypatch.setenv("JWT_SECRET", "phase7-test-secret")
+
+    import app.config as config
+    import app.auth as auth
+    importlib.reload(config)
+    importlib.reload(auth)
+
+    assert auth.verify_family_password("bcrypt-family-password") is True
+    assert auth.verify_family_password("wrong-password") is False

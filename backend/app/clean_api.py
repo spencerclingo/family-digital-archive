@@ -73,6 +73,18 @@ def search_attachment_ids(db: Session, query: str) -> list[int]:
         return []
 
 
+def apply_email_filters(query_builder, *, date_from=None, date_to=None, tag=None, mime_type=None):
+    if date_from is not None:
+        query_builder = query_builder.filter(Email.date_sent >= to_utc_naive(date_from))
+    if date_to is not None:
+        query_builder = query_builder.filter(Email.date_sent <= to_utc_naive(date_to))
+    if tag:
+        query_builder = query_builder.filter(Email.tags.any(Tag.name.ilike(f"%{tag}%")))
+    if mime_type:
+        query_builder = query_builder.filter(Email.attachments.any(Attachment.mime_type.ilike(f"%{mime_type}%")))
+    return query_builder
+
+
 @router.get("/emails")
 def list_emails(page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100), query: str | None = Query(None, alias="query"), sender: str | None = None, recipient: str | None = None, folder: str | None = None, has_attachments: bool | None = None, date_from: datetime | None = None, date_to: datetime | None = None, tag: str | None = None, mime_type: str | None = None, db: Session = Depends(get_db)) -> dict:
     builder = db.query(Email).filter(Email.deleted_at.is_(None))
@@ -89,14 +101,7 @@ def list_emails(page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=1
         builder = builder.filter(Email.folder == folder)
     if has_attachments is not None:
         builder = builder.filter(Email.attachments.any()) if has_attachments else builder.filter(~Email.attachments.any())
-    if date_from:
-        builder = builder.filter(Email.date_sent >= to_utc_naive(date_from))
-    if date_to:
-        builder = builder.filter(Email.date_sent <= to_utc_naive(date_to))
-    if tag:
-        builder = builder.filter(Email.tags.any(Tag.name.ilike(f"%{tag}%")))
-    if mime_type:
-        builder = builder.filter(Email.attachments.any(Attachment.mime_type.ilike(f"%{mime_type}%")))
+    builder = apply_email_filters(builder, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type)
     total = builder.count()
     items = builder.order_by(Email.date_sent.desc()).offset((page - 1) * per_page).limit(per_page).all()
     return {"page": page, "per_page": per_page, "total": total, "emails": [serialize_email(item) for item in items]}
@@ -172,18 +177,40 @@ def thumbnail_attachment(attachment_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/search")
-def search_archive(q: str = Query(..., min_length=1), search_type: str = Query("all", pattern="^(all|email|attachment)$"), page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)) -> dict:
+def search_archive(
+    q: str = Query(..., min_length=1),
+    search_type: str = Query("all", pattern="^(all|email|attachment)$"),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    date_from: datetime | None = Query(None),
+    date_to: datetime | None = Query(None),
+    tag: str | None = Query(None),
+    mime_type: str | None = Query(None),
+    has_attachments: bool | None = Query(None),
+    db: Session = Depends(get_db),
+) -> dict:
     result: dict[str, object] = {"query": q, "type": search_type}
     if search_type in {"all", "email"}:
         ids = search_email_ids(db, q)
         builder = db.query(Email).filter(Email.deleted_at.is_(None)).filter(Email.id.in_(ids)) if ids else None
-        emails = builder.order_by(Email.date_sent.desc()).offset((page - 1) * per_page).limit(per_page).all() if builder is not None else []
+        if builder is not None:
+            builder = apply_email_filters(builder, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type)
+            if has_attachments is not None:
+                builder = builder.filter(Email.attachments.any()) if has_attachments else builder.filter(~Email.attachments.any())
+            emails = builder.order_by(Email.date_sent.desc()).offset((page - 1) * per_page).limit(per_page).all()
+        else:
+            emails = []
         result["email_total"] = builder.count() if builder is not None else 0
         result["emails"] = [serialize_email(item) for item in emails]
     if search_type in {"all", "attachment"}:
         ids = search_attachment_ids(db, q)
         builder = db.query(Attachment).join(Email).filter(Email.deleted_at.is_(None)).filter(Attachment.id.in_(ids)) if ids else None
-        attachments = builder.order_by(Attachment.id.desc()).offset((page - 1) * per_page).limit(per_page).all() if builder is not None else []
+        if builder is not None:
+            if mime_type:
+                builder = builder.filter(Attachment.mime_type.ilike(f"%{mime_type}%"))
+            attachments = builder.order_by(Attachment.id.desc()).offset((page - 1) * per_page).limit(per_page).all()
+        else:
+            attachments = []
         result["attachment_total"] = builder.count() if builder is not None else 0
         result["attachments"] = [serialize_attachment(item) for item in attachments]
     return result
@@ -192,10 +219,13 @@ def search_archive(q: str = Query(..., min_length=1), search_type: str = Query("
 @router.get("/stats")
 def stats(db: Session = Depends(get_db)) -> dict:
     total = 0
-    for root, _, files in os.walk(ARCHIVE_DIR):
+    for root, dirs, files in os.walk(ARCHIVE_DIR):
+        dirs[:] = [d for d in dirs if d != "backups"]
         for name in files:
             total += (Path(root) / name).stat().st_size
-    return {"total_emails": db.query(Email).filter(Email.deleted_at.is_(None)).count(), "total_attachments": db.query(Attachment).count(), "total_tags": db.query(Tag).count(), "storage_bytes": total, "storage_human": f"{total / 1024 / 1024:.1f} MB", "last_sync": iso_utc(db.query(Email).order_by(Email.archived_date.desc()).first().archived_date if db.query(Email).first() else None)}
+    total_attachments = db.query(Attachment).join(Email).filter(Email.deleted_at.is_(None)).count()
+    last = db.query(Email).filter(Email.deleted_at.is_(None)).order_by(Email.archived_date.desc()).first()
+    return {"total_emails": db.query(Email).filter(Email.deleted_at.is_(None)).count(), "total_attachments": total_attachments, "total_tags": db.query(Tag).count(), "storage_bytes": total, "storage_human": f"{total / 1024 / 1024:.1f} MB", "last_sync": iso_utc(last.archived_date if last else None)}
 
 
 @router.get("/tags")
@@ -229,13 +259,9 @@ def create_tag(payload: TagCreateRequest, db: Session = Depends(get_db)) -> dict
 def sync_status(db: Session = Depends(get_db)) -> dict:
     state = get_sync_state()
     last = db.query(Email).filter(Email.deleted_at.is_(None)).order_by(Email.archived_date.desc()).first()
-    highest = 0
-    for (uid,) in db.query(Email.gmail_uid).all():
-        try:
-            highest = max(highest, int(uid))
-        except (TypeError, ValueError):
-            pass
-    return {**state, "last_sync": state["last_sync"] or iso_utc(last.archived_date if last else None), "highest_uid": max(highest, int(state.get("highest_uid") or 0)), "email_count": db.query(Email).filter(Email.deleted_at.is_(None)).count(), "attachment_count": db.query(Attachment).count()}
+    highest = int(state.get("highest_uid") or 0)
+    attachment_count = db.query(Attachment).join(Email).filter(Email.deleted_at.is_(None)).count()
+    return {**state, "last_sync": state["last_sync"] or iso_utc(last.archived_date if last else None), "highest_uid": highest, "email_count": db.query(Email).filter(Email.deleted_at.is_(None)).count(), "attachment_count": attachment_count}
 
 
 class BackupRequest(BaseModel):
@@ -301,6 +327,15 @@ def forever_delete(email_id: int, payload: EmailDeleteRequest, db: Session = Dep
     email = db.get(Email, email_id)
     if not email:
         raise HTTPException(404, "Email not found")
+
+    tombstone = db.query(DeletedEmail).filter(
+        (DeletedEmail.gmail_uid == email.gmail_uid)
+        | (DeletedEmail.gmail_message_id == email.gmail_message_id)
+        | (DeletedEmail.hash == email.hash)
+    ).first()
+    if tombstone is None:
+        db.add(DeletedEmail(gmail_uid=email.gmail_uid, gmail_message_id=email.gmail_message_id, hash=email.hash))
+
     files = [Path(email.eml_path)] + [Path(p) for a in email.attachments for p in (a.file_path, a.thumbnail_path) if p]
     db.delete(email)
     db.commit()

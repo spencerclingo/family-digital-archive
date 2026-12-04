@@ -9,13 +9,16 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
+from passlib.context import CryptContext
 from pydantic import BaseModel
 
-from .config import FAMILY_PASSWORD, HTTPS_ONLY_COOKIES, JWT_SECRET
+from .config import FAMILY_PASSWORD, FAMILY_PASSWORD_HASH, HTTPS_ONLY_COOKIES, JWT_SECRET
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 COOKIE_NAME = "family_archive_session"
 SESSION_SECONDS = 12 * 60 * 60
+
+password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 class LoginRequest(BaseModel):
@@ -53,6 +56,17 @@ def verify_session(token: str | None) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")
 
 
+def verify_family_password(candidate: str) -> bool:
+    if FAMILY_PASSWORD_HASH:
+        try:
+            return password_context.verify(candidate, FAMILY_PASSWORD_HASH)
+        except (ValueError, TypeError):
+            return False
+    if not FAMILY_PASSWORD:
+        return False
+    return hmac.compare_digest(candidate, FAMILY_PASSWORD)
+
+
 @router.post("/login")
 def login(payload: LoginRequest, response: Response) -> dict:
     from .config import validate_auth_config
@@ -62,9 +76,9 @@ def login(payload: LoginRequest, response: Response) -> dict:
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    if not FAMILY_PASSWORD:
+    if not FAMILY_PASSWORD and not FAMILY_PASSWORD_HASH:
         raise HTTPException(status_code=503, detail="Family login password is not configured")
-    if not hmac.compare_digest(payload.password, FAMILY_PASSWORD):
+    if not verify_family_password(payload.password):
         raise HTTPException(status_code=401, detail="Invalid password")
     session = create_session()
     response.set_cookie(

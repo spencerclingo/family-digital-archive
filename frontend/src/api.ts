@@ -41,5 +41,9 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ confirm: 'DELETE FOREVER' }),
   }),
-  resetDatabase: (confirm: string) => request(`/admin/reset-database?confirm=${encodeURIComponent(confirm)}`, { method: 'POST' }),
+  resetDatabase: (confirm: string) => request('/admin/reset-database', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm }),
+  }),
 }
