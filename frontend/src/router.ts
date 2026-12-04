@@ -21,6 +21,7 @@ export const router = createRouter({
     { path: '/search', name: 'search', component: SearchView },
     { path: '/emails/:id', name: 'email', component: EmailView, props: true },
     { path: '/attachments/:id', name: 'attachment', component: AttachmentView, props: true },
+    { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
   ],
   scrollBehavior: () => ({ top: 0 }),
 })

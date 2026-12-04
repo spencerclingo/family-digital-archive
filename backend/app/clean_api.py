@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from .backup import create_encrypted_backup, restore_encrypted_backup, verify_backup
+from .config import ARCHIVE_DIR
+from .database import SessionLocal
+from .models import Attachment, DeletedEmail, Email, Tag
+from .storage import ensure_safe_path
+from .sync_state import get_sync_state
+from .timeutil import iso_utc, to_utc_naive
+
+router = APIRouter()
+
+
+def get_db():
+    with SessionLocal() as db:
+        yield db
+
+
+def serialize_attachment(item: Attachment) -> dict:
+    return {"id": item.id, "filename": item.filename, "extension": item.extension, "mime_type": item.mime_type, "size": item.size, "sha256": item.sha256, "thumbnail_path": item.thumbnail_path, "extracted_text": item.extracted_text, "email_id": item.email_id, "download_url": f"/attachments/{item.id}"}
+
+
+def serialize_email(item: Email) -> dict:
+    return {"id": item.id, "gmail_uid": item.gmail_uid, "gmail_message_id": item.gmail_message_id, "subject": item.subject, "sender": item.sender, "recipients": item.recipients, "forwarded_by": item.forwarded_by, "date_sent": iso_utc(item.date_sent), "archived_date": iso_utc(item.archived_date), "folder": item.folder, "attachment_count": len(item.attachments), "tags": [tag.name for tag in item.tags]}
+
+
+def serialize_email_detail(item: Email) -> dict:
+    result = serialize_email(item)
+    result.update({"body_text": item.body_text, "body_html": item.body_html, "eml_path": item.eml_path, "hash": item.hash, "attachments": [serialize_attachment(a) for a in item.attachments]})
+    return result
+
+
+def fts_query(query: str) -> str:
+    return " ".join(re.findall(r"\w+", query, flags=re.UNICODE))
+
+
+def search_email_ids(db: Session, query: str) -> list[int]:
+    fts = fts_query(query)
+    ids: set[int] = set()
+    if fts:
+        try:
+            ids.update(row[0] for row in db.execute(text("SELECT rowid FROM email_fts WHERE email_fts MATCH :q"), {"q": fts}).fetchall())
+        except SQLAlchemyError:
+            db.rollback()
+    try:
+        for row in db.execute(text("SELECT DISTINCT e.id FROM emails e JOIN email_tag_association eta ON eta.email_id=e.id JOIN tags t ON t.id=eta.tag_id WHERE lower(t.name) LIKE lower(:q)"), {"q": f"%{query.strip()}%"}).fetchall():
+            ids.add(row[0])
+    except SQLAlchemyError:
+        db.rollback()
+    return list(ids)
+
+
+def search_attachment_ids(db: Session, query: str) -> list[int]:
+    fts = fts_query(query)
+    if not fts:
+        return []
+    try:
+        return [row[0] for row in db.execute(text("SELECT rowid FROM attachment_fts WHERE attachment_fts MATCH :q"), {"q": fts}).fetchall()]
+    except SQLAlchemyError:
+        db.rollback()
+        return []
+
+
+@router.get("/emails")
+def list_emails(page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100), query: str | None = Query(None, alias="query"), sender: str | None = None, recipient: str | None = None, folder: str | None = None, has_attachments: bool | None = None, date_from: datetime | None = None, date_to: datetime | None = None, tag: str | None = None, mime_type: str | None = None, db: Session = Depends(get_db)) -> dict:
+    builder = db.query(Email).filter(Email.deleted_at.is_(None))
+    if query:
+        ids = search_email_ids(db, query)
+        if not ids:
+            return {"page": page, "per_page": per_page, "total": 0, "emails": []}
+        builder = builder.filter(Email.id.in_(ids))
+    if sender:
+        builder = builder.filter(Email.sender.ilike(f"%{sender}%"))
+    if recipient:
+        builder = builder.filter(Email.recipients.ilike(f"%{recipient}%"))
+    if folder:
+        builder = builder.filter(Email.folder == folder)
+    if has_attachments is not None:
+        builder = builder.filter(Email.attachments.any()) if has_attachments else builder.filter(~Email.attachments.any())
+    if date_from:
+        builder = builder.filter(Email.date_sent >= to_utc_naive(date_from))
+    if date_to:
+        builder = builder.filter(Email.date_sent <= to_utc_naive(date_to))
+    if tag:
+        builder = builder.filter(Email.tags.any(Tag.name.ilike(f"%{tag}%")))
+    if mime_type:
+        builder = builder.filter(Email.attachments.any(Attachment.mime_type.ilike(f"%{mime_type}%")))
+    total = builder.count()
+    items = builder.order_by(Email.date_sent.desc()).offset((page - 1) * per_page).limit(per_page).all()
+    return {"page": page, "per_page": per_page, "total": total, "emails": [serialize_email(item) for item in items]}
+
+
+@router.get("/emails/trash")
+@router.get("/trash/emails")
+def list_trash(db: Session = Depends(get_db)) -> dict:
+    items = db.query(Email).filter(Email.deleted_at.is_not(None)).order_by(Email.deleted_at.desc()).all()
+    return {"emails": [serialize_email(item) for item in items]}
+
+
+@router.get("/emails/{email_id}/download")
+def download_email(email_id: int, db: Session = Depends(get_db)):
+    item = db.get(Email, email_id)
+    if not item or item.deleted_at is not None:
+        raise HTTPException(404, "Email not found")
+    path = ensure_safe_path(Path(item.eml_path), [ARCHIVE_DIR])
+    if not path.exists():
+        raise HTTPException(404, "Email file not found")
+    return FileResponse(path, media_type="application/gzip", filename=path.name)
+
+
+@router.get("/emails/{email_id}")
+def get_email(email_id: int, db: Session = Depends(get_db)) -> dict:
+    item = db.get(Email, email_id)
+    if not item or item.deleted_at is not None:
+        raise HTTPException(404, "Email not found")
+    return serialize_email_detail(item)
+
+
+@router.get("/attachments/{attachment_id}/details")
+def attachment_details(attachment_id: int, db: Session = Depends(get_db)) -> dict:
+    item = db.get(Attachment, attachment_id)
+    if not item or item.email.deleted_at is not None:
+        raise HTTPException(404, "Attachment not found")
+    return serialize_attachment(item)
+
+
+@router.get("/attachments/{attachment_id}")
+def download_attachment(attachment_id: int, db: Session = Depends(get_db)):
+    item = db.get(Attachment, attachment_id)
+    if not item or item.email.deleted_at is not None:
+        raise HTTPException(404, "Attachment not found")
+    path = ensure_safe_path(Path(item.file_path), [ARCHIVE_DIR])
+    if not path.exists():
+        raise HTTPException(404, "Attachment file not found")
+    return FileResponse(path, media_type=item.mime_type, filename=item.filename)
+
+
+@router.get("/attachments/{attachment_id}/preview")
+def preview_attachment(attachment_id: int, db: Session = Depends(get_db)):
+    item = db.get(Attachment, attachment_id)
+    if not item or item.email.deleted_at is not None:
+        raise HTTPException(404, "Attachment not found")
+    path = ensure_safe_path(Path(item.file_path), [ARCHIVE_DIR])
+    if not path.exists():
+        raise HTTPException(404, "Attachment file not found")
+    return FileResponse(path, media_type=item.mime_type)
+
+
+@router.get("/attachments/{attachment_id}/thumbnail")
+def thumbnail_attachment(attachment_id: int, db: Session = Depends(get_db)):
+    item = db.get(Attachment, attachment_id)
+    if not item or item.email.deleted_at is not None:
+        raise HTTPException(404, "Attachment not found")
+    if not item.thumbnail_path:
+        raise HTTPException(404, "Thumbnail not found")
+    path = ensure_safe_path(Path(item.thumbnail_path), [ARCHIVE_DIR])
+    if not path.exists():
+        raise HTTPException(404, "Thumbnail not found")
+    return FileResponse(path, media_type="image/png", filename=path.name)
+
+
+@router.get("/search")
+def search_archive(q: str = Query(..., min_length=1), search_type: str = Query("all", pattern="^(all|email|attachment)$"), page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)) -> dict:
+    result: dict[str, object] = {"query": q, "type": search_type}
+    if search_type in {"all", "email"}:
+        ids = search_email_ids(db, q)
+        builder = db.query(Email).filter(Email.deleted_at.is_(None)).filter(Email.id.in_(ids)) if ids else None
+        emails = builder.order_by(Email.date_sent.desc()).offset((page - 1) * per_page).limit(per_page).all() if builder is not None else []
+        result["email_total"] = builder.count() if builder is not None else 0
+        result["emails"] = [serialize_email(item) for item in emails]
+    if search_type in {"all", "attachment"}:
+        ids = search_attachment_ids(db, q)
+        builder = db.query(Attachment).join(Email).filter(Email.deleted_at.is_(None)).filter(Attachment.id.in_(ids)) if ids else None
+        attachments = builder.order_by(Attachment.id.desc()).offset((page - 1) * per_page).limit(per_page).all() if builder is not None else []
+        result["attachment_total"] = builder.count() if builder is not None else 0
+        result["attachments"] = [serialize_attachment(item) for item in attachments]
+    return result
+
+
+@router.get("/stats")
+def stats(db: Session = Depends(get_db)) -> dict:
+    total = 0
+    for root, _, files in os.walk(ARCHIVE_DIR):
+        for name in files:
+            total += (Path(root) / name).stat().st_size
+    return {"total_emails": db.query(Email).filter(Email.deleted_at.is_(None)).count(), "total_attachments": db.query(Attachment).count(), "total_tags": db.query(Tag).count(), "storage_bytes": total, "storage_human": f"{total / 1024 / 1024:.1f} MB", "last_sync": iso_utc(db.query(Email).order_by(Email.archived_date.desc()).first().archived_date if db.query(Email).first() else None)}
+
+
+@router.get("/tags")
+def tags(db: Session = Depends(get_db)) -> dict:
+    return {"tags": [{"id": tag.id, "name": tag.name, "email_count": len(tag.emails)} for tag in db.query(Tag).order_by(Tag.name).all()]}
+
+
+class TagCreateRequest(BaseModel):
+    name: str
+    email_ids: list[int] | None = None
+
+
+@router.post("/tags")
+def create_tag(payload: TagCreateRequest, db: Session = Depends(get_db)) -> dict:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(400, "Tag name cannot be empty")
+    tag = db.query(Tag).filter_by(name=name).first() or Tag(name=name)
+    if tag.id is None:
+        db.add(tag)
+        db.flush()
+    for email_id in payload.email_ids or []:
+        email = db.get(Email, email_id)
+        if email and email not in tag.emails:
+            tag.emails.append(email)
+    db.commit()
+    return {"id": tag.id, "name": tag.name, "email_ids": [email.id for email in tag.emails]}
+
+
+@router.get("/sync/status")
+def sync_status(db: Session = Depends(get_db)) -> dict:
+    state = get_sync_state()
+    last = db.query(Email).filter(Email.deleted_at.is_(None)).order_by(Email.archived_date.desc()).first()
+    highest = 0
+    for (uid,) in db.query(Email.gmail_uid).all():
+        try:
+            highest = max(highest, int(uid))
+        except (TypeError, ValueError):
+            pass
+    return {**state, "last_sync": state["last_sync"] or iso_utc(last.archived_date if last else None), "highest_uid": max(highest, int(state.get("highest_uid") or 0)), "email_count": db.query(Email).filter(Email.deleted_at.is_(None)).count(), "attachment_count": db.query(Attachment).count()}
+
+
+class BackupRequest(BaseModel):
+    backup_path: str
+
+
+@router.post("/backup")
+def backup() -> dict:
+    path = create_encrypted_backup()
+    return {"status": "ok", "encrypted": True, "algorithm": "Fernet", "backup_path": str(path), "file_name": path.name}
+
+
+@router.post("/backup/verify")
+def backup_verify(payload: BackupRequest) -> dict:
+    try:
+        return verify_backup(Path(payload.backup_path))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/backup/restore")
+def backup_restore(payload: BackupRequest) -> dict:
+    try:
+        verify_backup(Path(payload.backup_path))
+        return restore_encrypted_backup(Path(payload.backup_path))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class EmailDeleteRequest(BaseModel):
+    confirm: str
+
+
+@router.delete("/emails/{email_id}")
+def delete_email(email_id: int, payload: EmailDeleteRequest, db: Session = Depends(get_db)) -> dict:
+    if payload.confirm != "DELETE":
+        raise HTTPException(400, "Confirmation text must be DELETE")
+    email = db.get(Email, email_id)
+    if not email or email.deleted_at is not None:
+        raise HTTPException(404, "Email not found")
+    email.deleted_at = datetime.utcnow()
+    if not db.query(DeletedEmail).filter((DeletedEmail.gmail_uid == email.gmail_uid) | (DeletedEmail.gmail_message_id == email.gmail_message_id) | (DeletedEmail.hash == email.hash)).first():
+        db.add(DeletedEmail(gmail_uid=email.gmail_uid, gmail_message_id=email.gmail_message_id, hash=email.hash))
+    db.commit()
+    return {"status": "trash", "id": email_id, "gmail_deleted": False}
+
+
+@router.post("/emails/{email_id}/restore")
+def restore_email(email_id: int, db: Session = Depends(get_db)) -> dict:
+    email = db.get(Email, email_id)
+    if not email or email.deleted_at is None:
+        raise HTTPException(404, "Deleted email not found")
+    email.deleted_at = None
+    db.query(DeletedEmail).filter((DeletedEmail.gmail_uid == email.gmail_uid) | (DeletedEmail.gmail_message_id == email.gmail_message_id) | (DeletedEmail.hash == email.hash)).delete(synchronize_session=False)
+    db.commit()
+    return {"status": "restored", "id": email_id}
+
+
+@router.delete("/emails/{email_id}/forever")
+def forever_delete(email_id: int, payload: EmailDeleteRequest, db: Session = Depends(get_db)) -> dict:
+    if payload.confirm != "DELETE FOREVER":
+        raise HTTPException(400, "Confirmation text must be DELETE FOREVER")
+    email = db.get(Email, email_id)
+    if not email:
+        raise HTTPException(404, "Email not found")
+    files = [Path(email.eml_path)] + [Path(p) for a in email.attachments for p in (a.file_path, a.thumbnail_path) if p]
+    db.delete(email)
+    db.commit()
+    for path in files:
+        try:
+            safe = ensure_safe_path(path, [ARCHIVE_DIR])
+            if safe.exists():
+                safe.unlink()
+        except (ValueError, OSError):
+            pass
+    return {"status": "deleted", "id": email_id, "gmail_deleted": False}

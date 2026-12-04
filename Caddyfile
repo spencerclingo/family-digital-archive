@@ -9,7 +9,7 @@
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
     }
 
-    @api path /auth/* /emails /emails/* /attachments /attachments/* /search /search/* /sync /sync/* /stats /tags /tags/* /backup /backup/* /openapi.json /docs /docs/* /redoc
+    @api path /auth/* /emails /emails/* /attachments /attachments/* /search /search/* /sync /sync/* /stats /tags /tags/* /backup /backup/* /admin /admin/* /trash /trash/* /openapi.json /docs /docs/* /redoc
     handle @api {
         reverse_proxy backend:8000
     }

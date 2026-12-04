@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import tarfile
+import uuid
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -136,9 +137,10 @@ def restore_encrypted_backup(enc_path: Path) -> dict:
     safe = ensure_safe_path(Path(enc_path), [ARCHIVE_DIR])
     verification = verify_backup(safe)
 
-    staging = ARCHIVE_DIR / "backups" / f".restore-{now_utc_naive().strftime('%Y%m%d-%H%M%S')}"
+    restore_id = uuid.uuid4().hex
+    staging = ARCHIVE_DIR / "backups" / f".restore-{restore_id}"
     staging.mkdir(parents=True, exist_ok=False)
-    snapshot_dir = ARCHIVE_DIR / "backups" / f"pre-restore-{now_utc_naive().strftime('%Y%m%d-%H%M%S')}"
+    snapshot_dir = ARCHIVE_DIR / "backups" / f"pre-restore-{restore_id}"
 
     try:
         staged_archive = staging / "archive"
@@ -157,8 +159,13 @@ def restore_encrypted_backup(enc_path: Path) -> dict:
         live_db = ARCHIVE_DIR / "database" / "archive.db"
         snapshot_dir.mkdir(parents=True, exist_ok=False)
         snapshot_db = snapshot_dir / "archive.db"
-        if live_db.exists():
-            shutil.copy2(live_db, snapshot_db)
+        live_db_files: list[tuple[Path, Path]] = []
+        for suffix in ("", "-wal", "-shm"):
+            live_file = Path(str(live_db) + suffix)
+            if live_file.exists():
+                snapshot_file = snapshot_dir / live_file.name
+                shutil.copy2(live_file, snapshot_file)
+                live_db_files.append((live_file, snapshot_file))
 
         if not any(staged_archive.iterdir()):
             raise ValueError("Backup contains no restorable archive content")
@@ -175,8 +182,9 @@ def restore_encrypted_backup(enc_path: Path) -> dict:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source, destination)
         except Exception:
-            if snapshot_db.exists():
-                shutil.copy2(snapshot_db, live_db)
+            for live_file, snapshot_file in live_db_files:
+                live_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(snapshot_file, live_file)
             raise
 
         return {

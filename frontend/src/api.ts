@@ -29,4 +29,17 @@ export const api = {
   attachmentDetails: (id: number) => request(`/attachments/${id}/details`),
   search: (params: URLSearchParams) => request(`/search?${params}`),
   tags: () => request('/tags'),
+  trash: () => request('/emails/trash'),
+  deleteEmail: (id: number) => request(`/emails/${id}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: 'DELETE' }),
+  }),
+  restoreEmail: (id: number) => request(`/emails/${id}/restore`, { method: 'POST' }),
+  permanentlyDeleteEmail: (id: number) => request(`/emails/${id}/forever`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: 'DELETE FOREVER' }),
+  }),
+  resetDatabase: (confirm: string) => request(`/admin/reset-database?confirm=${encodeURIComponent(confirm)}`, { method: 'POST' }),
 }

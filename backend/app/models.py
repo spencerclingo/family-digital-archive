@@ -43,6 +43,7 @@ class Email(Base):
     body_html: Mapped[str] = Column(Text, nullable=True)
     eml_path: Mapped[str] = Column(String(2048), nullable=False)
     hash: Mapped[str] = Column(String(64), nullable=False, unique=True)
+    deleted_at: Mapped[datetime | None] = Column(DateTime, nullable=True, default=None, index=True)
 
     attachments: Mapped[List["Attachment"]] = relationship(
         "Attachment",
@@ -82,3 +83,12 @@ class Tag(Base):
         secondary=email_tag_association,
         back_populates="tags",
     )
+
+class DeletedEmail(Base):
+    __tablename__ = "deleted_emails"
+
+    id: Mapped[int] = Column(Integer, primary_key=True)
+    gmail_uid: Mapped[str | None] = Column(String(255), nullable=True, unique=True, index=True)
+    gmail_message_id: Mapped[str | None] = Column(String(512), nullable=True, unique=True, index=True)
+    hash: Mapped[str | None] = Column(String(64), nullable=True, unique=True, index=True)
+    deleted_at: Mapped[datetime] = Column(DateTime, nullable=False, default=now_utc_naive)

@@ -8,7 +8,7 @@ from .imap_sync import sync_imap
 from .attachment_pipeline import process_pending_attachments
 from .storage import init_archive_directories
 from .config import SYNC_INTERVAL_MINUTES
-from .api import router as api_router
+from .clean_api import router as api_router
 from .sync_state import get_sync_state, set_error, set_finished, set_running
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -31,7 +31,7 @@ async def require_family_session(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -121,3 +121,59 @@ def reprocess_attachments() -> dict:
 
     result = import_module("app.attachment_pipeline").process_pending_attachments()
     return {"status": "ok", "result": result}
+
+
+@app.post("/admin/reset-database")
+def reset_database(background_tasks: BackgroundTasks, confirm: str = "") -> dict:
+    from fastapi import HTTPException
+    from pathlib import Path
+    import shutil
+
+    if get_sync_state()["status"] == "running":
+        raise HTTPException(status_code=409, detail="Cannot reset while a sync is running")
+
+    if confirm != "RESET":
+        raise HTTPException(status_code=400, detail="Confirmation text must be RESET")
+
+    try:
+        from .backup import create_encrypted_backup
+        from .database import engine, init_db
+        from .config import DEFAULT_DATABASE_PATH
+
+        backup_path = create_encrypted_backup()
+        db_path = Path(DEFAULT_DATABASE_PATH)
+        if not db_path.exists():
+            raise HTTPException(status_code=500, detail="Database file was not found")
+
+        timestamp = __import__("datetime").datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+        snapshot_dir = db_path.parent / "pre-reset" / timestamp
+        snapshot_dir.mkdir(parents=True, exist_ok=False)
+
+        for suffix in ("", "-wal", "-shm"):
+            source = Path(str(db_path) + suffix)
+            if source.exists():
+                shutil.copy2(source, snapshot_dir / source.name)
+
+        scheduler.pause()
+        engine.dispose()
+        for suffix in ("", "-wal", "-shm"):
+            candidate = Path(str(db_path) + suffix)
+            if candidate.exists():
+                candidate.unlink()
+
+        init_db()
+        set_finished(synced=0, failed=0, highest_uid=0)
+        background_tasks.add_task(_run_sync_job)
+        return {
+            "status": "reset",
+            "backup_path": str(backup_path),
+            "snapshot": str(snapshot_dir),
+            "sync_status": get_sync_state(),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Database reset failed: {exc}") from exc
+    finally:
+        if scheduler.paused:
+            scheduler.resume()

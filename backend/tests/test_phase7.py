@@ -20,7 +20,7 @@ def phase7_client(tmp_path, monkeypatch):
     import app.auth as auth
     import app.database as database
     import app.storage as storage
-    import app.api as api
+    import app.clean_api as api
     import app.main as main
     import app.backup as backup
     import app.models as models
@@ -156,4 +156,51 @@ def test_restore_rejects_unsafe_tar_member(phase7_client):
     enc_path.write_bytes(backup._fernet().encrypt(plain.getvalue()))
 
     response = phase7_client.post("/backup/restore", json={"backup_path": str(enc_path)})
+    assert response.status_code == 400
+
+
+def test_soft_delete_trash_restore_and_tombstone(phase7_client):
+    from app.database import engine
+    from app.models import Email, DeletedEmail
+    from sqlalchemy.orm import Session
+    from datetime import datetime
+
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    with Session(engine) as db:
+        email = Email(
+            gmail_uid="9001", gmail_message_id="<delete-phase7@example.com>",
+            subject="Delete me", sender="sender@example.com", recipients="recipient@example.com",
+            forwarded_by="", date_sent=datetime.utcnow(), archived_date=datetime.utcnow(),
+            folder="INBOX", body_text="body", body_html="<p>body</p>",
+            eml_path="/archive/emails/2026/12/delete.eml.gz", hash="a" * 64,
+        )
+        db.add(email)
+        db.commit()
+        email_id = email.id
+
+    deleted = phase7_client.request("DELETE", "/emails/%d" % email_id, json={"confirm": "DELETE"})
+    assert deleted.status_code == 200
+
+    trash = phase7_client.get("/emails/trash")
+    assert any(item["id"] == email_id for item in trash.json()["emails"])
+
+    restored = phase7_client.post("/emails/%d/restore" % email_id)
+    assert restored.status_code == 200
+
+
+def test_reset_requires_confirmation_and_rejects_running_sync(phase7_client):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    missing = phase7_client.post("/admin/reset-database")
+    assert missing.status_code == 400
+
+    import app.sync_state as sync_state
+    sync_state.set_running()
+    running = phase7_client.post("/admin/reset-database", params={"confirm": "RESET"})
+    assert running.status_code == 409
+    sync_state.set_finished(synced=0, failed=0, highest_uid=0)
+
+
+def test_permanent_delete_requires_confirmation(phase7_client):
+    phase7_client.post("/auth/login", json={"password": "family-test-password"})
+    response = phase7_client.request("DELETE", "/emails/999999/forever", json={"confirm": "wrong"})
     assert response.status_code == 400

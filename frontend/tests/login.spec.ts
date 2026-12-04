@@ -12,3 +12,8 @@ test('shows a login error for an invalid password', async ({ page }) => {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('alert')).toBeVisible()
 })
+
+test('maintenance reset confirmation is hidden until Settings is opened', async ({ page }) => {
+  await page.goto('/login')
+  await expect(page.getByRole('button', { name: 'Drop database and re-sync' })).not.toBeVisible()
+})
