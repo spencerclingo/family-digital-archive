@@ -8,7 +8,8 @@ derived from the database by the API layer).
 from __future__ import annotations
 
 import threading
-from datetime import datetime
+
+from .timeutil import now_utc_iso
 
 _lock = threading.Lock()
 _state: dict = {
@@ -34,7 +35,7 @@ def set_running() -> None:
         _state.update(
             {
                 "status": "running",
-                "started_at": datetime.utcnow().isoformat(),
+                "started_at": now_utc_iso(),
                 "finished_at": None,
                 "processed": 0,
                 "synced": 0,
@@ -57,7 +58,7 @@ def set_progress(*, processed: int, synced: int, failed: int, highest_uid: int) 
 
 
 def set_finished(*, synced: int, failed: int, highest_uid: int) -> None:
-    now = datetime.utcnow().isoformat()
+    now = now_utc_iso()
     with _lock:
         _state.update(
             {
@@ -73,7 +74,7 @@ def set_finished(*, synced: int, failed: int, highest_uid: int) -> None:
 
 
 def set_error(error: str) -> None:
-    now = datetime.utcnow().isoformat()
+    now = now_utc_iso()
     with _lock:
         _state.update(
             {

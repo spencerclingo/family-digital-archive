@@ -25,6 +25,12 @@ from sqlalchemy import text
 
 
 def _create_fts_tables(connection) -> None:
+    # The UPDATE triggers used to use the FTS5 'delete' INSERT command,
+    # which fails with "SQL logic error" in this SQLite build — any
+    # UPDATE on emails/attachments aborted. Drop them so existing
+    # databases get the fixed DELETE-based triggers below on startup.
+    connection.execute(text("DROP TRIGGER IF EXISTS email_au"))
+    connection.execute(text("DROP TRIGGER IF EXISTS attachment_au"))
     connection.execute(
         text(
             """
@@ -62,8 +68,7 @@ def _create_fts_tables(connection) -> None:
         text(
             """
             CREATE TRIGGER IF NOT EXISTS email_au AFTER UPDATE ON emails BEGIN
-                INSERT INTO email_fts(email_fts, rowid, subject, sender, recipients, body_text, body_html)
-                VALUES('delete', old.id, old.subject, old.sender, old.recipients, old.body_text, old.body_html);
+                DELETE FROM email_fts WHERE rowid = old.id;
                 INSERT INTO email_fts(rowid, subject, sender, recipients, body_text, body_html)
                 VALUES (new.id, new.subject, new.sender, new.recipients, new.body_text, new.body_html);
             END;
@@ -104,8 +109,7 @@ def _create_fts_tables(connection) -> None:
         text(
             """
             CREATE TRIGGER IF NOT EXISTS attachment_au AFTER UPDATE ON attachments BEGIN
-                INSERT INTO attachment_fts(attachment_fts, rowid, filename, extracted_text)
-                VALUES('delete', old.id, old.filename, old.extracted_text);
+                DELETE FROM attachment_fts WHERE rowid = old.id;
                 INSERT INTO attachment_fts(rowid, filename, extracted_text)
                 VALUES (new.id, new.filename, new.extracted_text);
             END;

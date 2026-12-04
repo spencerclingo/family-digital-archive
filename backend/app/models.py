@@ -16,6 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, relationship
 
 from .database import Base
+from .timeutil import now_utc_naive
 
 email_tag_association = Table(
     "email_tag_association",
@@ -35,7 +36,8 @@ class Email(Base):
     recipients: Mapped[str] = Column(Text, nullable=True)
     forwarded_by: Mapped[str] = Column(String(1024), nullable=True)
     date_sent: Mapped[datetime] = Column(DateTime, nullable=True)
-    archived_date: Mapped[datetime] = Column(DateTime, default=datetime.utcnow)
+    # Naive datetimes in this table are UTC by convention (see timeutil).
+    archived_date: Mapped[datetime] = Column(DateTime, default=now_utc_naive)
     folder: Mapped[str] = Column(String(255), nullable=True)
     body_text: Mapped[str] = Column(Text, nullable=True)
     body_html: Mapped[str] = Column(Text, nullable=True)

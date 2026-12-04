@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import os
 import tarfile
-from datetime import datetime
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from .config import ARCHIVE_DIR
 from .storage import ensure_safe_path
+from .timeutil import now_utc_naive
 
 
 def _key_file_path() -> Path:
@@ -67,7 +67,7 @@ def create_encrypted_backup() -> Path:
 
     backup_dir = _archive_dir / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    timestamp = now_utc_naive().strftime("%Y%m%d-%H%M%S")
     plain_path = backup_dir / f".backup-{timestamp}.tar.gz.tmp"
     enc_path = backup_dir / f"backup-{timestamp}.tar.gz.enc"
     try:
