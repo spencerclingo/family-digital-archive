@@ -22,7 +22,11 @@
 
     <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 class="font-bold text-slate-900">Backup &amp; Restore</h2>
-      <p class="mt-1 text-sm text-slate-500">Verify a backup, or restore one. Restoring replaces the current database and files — no restart needed — and a snapshot of the current database is taken first.</p>
+      <p class="mt-1 text-sm text-slate-500">Create an encrypted backup, verify one, or restore one. Restoring replaces the current database and files — no restart needed — and a snapshot of the current database is taken first.</p>
+      <div class="mt-4">
+        <button class="rounded bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40" :disabled="creatingBackup" @click="createBackup">Create backup</button>
+      </div>
+      <p v-if="backupMessage" class="mt-3 text-sm text-slate-700">{{ backupMessage }}</p>
       <div class="mt-4 divide-y divide-slate-100">
         <div v-for="backup in backups" :key="backup.backup_path" class="flex items-center justify-between gap-4 py-3">
           <div>
@@ -117,6 +121,8 @@ const backupError = ref('')
 const verifyStatus = ref<Record<string, string>>({})
 const restoreTarget = ref<BackupEntry | null>(null)
 const restoreMessage = ref('')
+const creatingBackup = ref(false)
+const backupMessage = ref('')
 const restoring = ref(false)
 const archive = useArchiveStore()
 
@@ -139,6 +145,21 @@ function formatBackupSize(sizeBytes: number) {
 }
 function formatBackupDate(modified: string) {
   return new Date(modified).toLocaleString()
+}
+async function createBackup() {
+  creatingBackup.value = true
+  backupError.value = ''
+  backupMessage.value = 'Creating backup…'
+  try {
+    const result = await api.createBackup() as { file_name?: string }
+    backupMessage.value = result.file_name ? `Backup created — ${result.file_name}.` : 'Backup created.'
+    await loadBackups()
+  } catch (err) {
+    backupMessage.value = ''
+    backupError.value = err instanceof Error ? `Backup failed: ${err.message}` : 'Backup failed.'
+  } finally {
+    creatingBackup.value = false
+  }
 }
 async function verify(backup: BackupEntry) {
   verifyStatus.value = { ...verifyStatus.value, [backup.backup_path]: 'Verifying…' }

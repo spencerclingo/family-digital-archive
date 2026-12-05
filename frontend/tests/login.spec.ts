@@ -146,3 +146,29 @@ test('settings backup section lists backups, verifies, and restores without a re
   await expect(page.getByText(/No restart needed/)).toBeVisible()
   expect(restoreRequests).toBe(1)
 })
+
+test('settings backup section creates a backup and refreshes the list', async ({ page }) => {
+  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route('**/emails/trash', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"emails":[]}' }))
+  const created = { name: 'backup-20261205-123400.tar.gz.enc', backup_path: '/archive/backups/backup-20261205-123400.tar.gz.enc', size_bytes: 1234567, modified: '2026-12-05T12:34:00+00:00' }
+  let createRequests = 0
+  let createdBackup = false
+  await page.route('**/backup', async route => {
+    if (route.request().method() === 'POST') {
+      createRequests += 1
+      createdBackup = true
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', encrypted: true, algorithm: 'Fernet', backup_path: created.backup_path, file_name: created.name }) })
+    } else {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ backups: createdBackup ? [created] : [] }) })
+    }
+  })
+
+  await page.goto('/settings')
+  await expect(page.getByText('No backups yet.')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Create backup' }).click()
+  await expect(page.getByText(`Backup created — ${created.name}.`)).toBeVisible()
+  // The name appears twice: in the confirmation message and in the refreshed list.
+  await expect(page.getByText(created.name)).toHaveCount(2)
+  expect(createRequests).toBe(1)
+})

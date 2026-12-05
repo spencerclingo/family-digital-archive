@@ -47,6 +47,7 @@ export const api = {
     body: JSON.stringify({ confirm }),
   }),
   listBackups: () => request('/backup'),
+  createBackup: () => request('/backup', { method: 'POST' }),
   verifyBackup: (backupPath: string) => request('/backup/verify', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
