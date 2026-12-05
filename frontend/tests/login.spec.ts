@@ -182,6 +182,11 @@ test('settings backup section creates a backup and refreshes the list', async ({
 
 test('search tag filter is a dropdown populated from GET /tags', async ({ page }) => {
   await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  // The test goes to '/' first, so the Dashboard's stats/sync/emails calls
+  // need mocks too — unmocked they hit the real backend, 401, and redirect.
+  await page.route('**/stats', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"total_emails":1,"total_attachments":0,"total_tags":0,"storage_bytes":0,"storage_human":"0.0 MB","last_sync":null}' }))
+  await page.route('**/sync/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"idle","started_at":null,"finished_at":null,"processed":0,"synced":0,"failed":0,"last_error":null,"last_sync":null,"highest_uid":101,"email_count":1,"attachment_count":0}' }))
+  await page.route(/\/emails\?page=1&per_page=10$/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"page":1,"per_page":10,"total":1,"emails":[{"id":101,"gmail_uid":"101","gmail_message_id":"<tag@example.com>","subject":"Tag me","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))
   await page.route('**/tags', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"tags":[{"id":1,"name":"Family","email_count":3},{"id":2,"name":"Bills","email_count":1}]}' }))
   let searchUrl = ''
   await page.route(/\/search\?.*/, async route => {
