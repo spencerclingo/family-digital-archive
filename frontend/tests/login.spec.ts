@@ -21,6 +21,9 @@ test('maintenance reset confirmation is hidden until Settings is opened', async 
 test('cancelling the reset modal sends no reset request', async ({ page }) => {
   await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
   await page.route('**/emails/trash', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"emails":[]}' }))
+  // Settings also lists backups on mount; an unmocked GET /backup hits the
+  // real backend, 401s, and the app redirects to /login mid-test.
+  await page.route('**/backup', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"backups":[]}' }))
   let resetRequests = 0
   await page.route('**/admin/reset-database', async route => {
     resetRequests += 1
@@ -92,6 +95,9 @@ test('dashboard paginates and per-page selector shows all emails', async ({ page
 
 test('search trash cancellation sends no delete request', async ({ page }) => {
   await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  // Search loads GET /tags on mount; an unmocked call hits the real backend,
+  // 401s, and the app redirects to /login mid-test.
+  await page.route('**/tags', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"tags":[]}' }))
   await page.route(/\/search\?.*/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"query":"Trash","type":"email","email_total":1,"emails":[{"id":102,"gmail_uid":"102","gmail_message_id":"<search@example.com>","subject":"Trash search result","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))
 
   let deleteRequests = 0
@@ -223,7 +229,10 @@ test('email view adds an existing tag and creates a new one', async ({ page }) =
   await page.getByLabel('Add an existing tag').selectOption('Family')
   await page.getByRole('button', { name: 'Add tag' }).click()
   await expect(page.getByText('Added tag “Family”.')).toBeVisible()
-  await expect(page.getByText('Family', { exact: true })).toBeVisible()
+  // The chip also contains its × remove button, so its text is "Family×" —
+  // match the chip element, not the exact text.
+  const familyChip = page.locator('span.rounded-full', { hasText: 'Family' })
+  await expect(familyChip).toHaveCount(1)
   expect(createdTags).toEqual(['Family'])
 
   await page.getByLabel('New tag name').fill('Receipts')
@@ -233,7 +242,7 @@ test('email view adds an existing tag and creates a new one', async ({ page }) =
 
   await page.getByRole('button', { name: 'Remove tag Family' }).click()
   await expect(page.getByText('Removed tag “Family”.')).toBeVisible()
-  await expect(page.getByText('Family', { exact: true })).toHaveCount(0)
+  await expect(familyChip).toHaveCount(0)
   // Family is offered again in the add-tag dropdown once it is removed.
   await expect(page.getByLabel('Add an existing tag').locator('option', { hasText: 'Family (0)' })).toHaveCount(1)
 })
