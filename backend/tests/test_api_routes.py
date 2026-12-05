@@ -227,6 +227,55 @@ def test_stats_endpoint_reports_counts(client: TestClient, tmp_path: Path):
     assert body["total_attachments"] == 1
 
 
+def test_attachment_download_and_preview_serve_file(client: TestClient, tmp_path: Path):
+    from app.database import engine
+    from app.models import Email, Attachment
+
+    file_path = tmp_path / "archive" / "attachments" / "txt" / "hello.txt"
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.write_bytes(b"hello attachment")
+
+    with Session(engine) as session:
+        email = Email(
+            gmail_uid="104",
+            gmail_message_id="<message-104@example.com>",
+            subject="Download test",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="Inbox",
+            body_text="Download email.",
+            body_html="<p>Download email.</p>",
+            eml_path="/archive/emails/2026/08/test.eml.gz",
+            hash="dummyhash104",
+        )
+        session.add(email)
+        session.flush()
+        attachment = Attachment(
+            email_id=email.id,
+            filename="hello.txt",
+            extension="txt",
+            mime_type="text/plain",
+            size=16,
+            sha256="attachmenthash104",
+            file_path=str(file_path),
+        )
+        session.add(attachment)
+        session.commit()
+        attachment_id = attachment.id
+
+    download = client.get(f"/attachments/{attachment_id}/download")
+    assert download.status_code == 200
+    assert download.content == b"hello attachment"
+    assert "attachment" in download.headers.get("content-disposition", "")
+
+    preview = client.get(f"/attachments/{attachment_id}/preview")
+    assert preview.status_code == 200
+    assert preview.content == b"hello attachment"
+
+
 def test_backup_endpoint_creates_archive(client: TestClient, tmp_path: Path):
     response = client.post("/backup")
     assert response.status_code == 200

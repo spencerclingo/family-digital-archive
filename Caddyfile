@@ -12,7 +12,7 @@
     # Paths that are only ever API go straight to the backend, including
     # thumbnails and downloads (browsers request those as images/files,
     # and a download opened directly should return the file, not the SPA).
-    @api path /auth/* /sync/* /stats /tags/* /backup/* /admin/* /trash/* /openapi.json /docs/* /redoc /attachments/*/thumbnail /attachments/*/download /attachments/*/details
+    @api path /auth/* /sync/* /stats /tags/* /backup/* /admin/* /trash/* /openapi.json /docs/* /redoc /attachments/*/thumbnail /attachments/*/preview /attachments/*/download /attachments/*/details /emails/*/download
     handle @api {
         reverse_proxy backend:8000
     }

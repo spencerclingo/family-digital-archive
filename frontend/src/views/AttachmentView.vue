@@ -34,7 +34,7 @@ const attachment = ref<AttachmentSummary | null>(null)
 const loading = ref(true)
 const error = ref('')
 
-const downloadUrl = computed(() => apiUrl(`/attachments/${props.id}`))
+const downloadUrl = computed(() => apiUrl(`/attachments/${props.id}/download`))
 const emailLink = computed(() => attachment.value ? `/emails/${attachment.value.email_id}` : '/')
 const isImage = computed(() => attachment.value?.mime_type.startsWith('image/') || false)
 const isPdf = computed(() => attachment.value?.mime_type.includes('pdf') || false)

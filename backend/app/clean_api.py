@@ -152,6 +152,14 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db)):
     return FileResponse(path, media_type=item.mime_type, filename=item.filename)
 
 
+@router.get("/attachments/{attachment_id}/download")
+def download_attachment_by_path(attachment_id: int, db: Session = Depends(get_db)):
+    # Same file as GET /attachments/{id}, but on its own path: the bare
+    # /attachments/{id} URL is also the frontend attachment page, so the
+    # proxy cannot tell a Download click from a page visit there.
+    return download_attachment(attachment_id, db)
+
+
 @router.get("/attachments/{attachment_id}/preview")
 def preview_attachment(attachment_id: int, db: Session = Depends(get_db)):
     item = db.get(Attachment, attachment_id)
