@@ -83,3 +83,27 @@ def set_error(error: str) -> None:
                 "last_error": error,
             }
         )
+
+
+def reset_after_restore(*, highest_uid: int) -> None:
+    """Reset in-memory sync state to match a restored database.
+
+    Called after a backup restore hot-reloads the DB (no process restart).
+    The restored DB's highest Gmail UID becomes the sync watermark, and
+    ``last_sync`` is left unset so GET /sync/status derives it from the
+    restored DB's latest archived date instead of claiming a sync just ran.
+    """
+    with _lock:
+        _state.update(
+            {
+                "status": "idle",
+                "started_at": None,
+                "finished_at": None,
+                "processed": 0,
+                "synced": 0,
+                "failed": 0,
+                "highest_uid": highest_uid,
+                "last_error": None,
+                "last_sync": None,
+            }
+        )

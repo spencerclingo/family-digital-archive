@@ -6,13 +6,13 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .backup import create_encrypted_backup, restore_encrypted_backup, verify_backup
+from .backup import create_encrypted_backup, list_backups, restore_encrypted_backup, verify_backup
 from .config import ARCHIVE_DIR
 from .database import SessionLocal
 from .models import Attachment, DeletedEmail, Email, Tag
@@ -274,6 +274,12 @@ def backup() -> dict:
     return {"status": "ok", "encrypted": True, "algorithm": "Fernet", "backup_path": str(path), "file_name": path.name}
 
 
+@router.get("/backup")
+def list_backup_files() -> dict:
+    """List the encrypted backups available for restore (no key/snapshots)."""
+    return {"backups": list_backups()}
+
+
 @router.post("/backup/verify")
 def backup_verify(payload: BackupRequest) -> dict:
     try:
@@ -289,6 +295,15 @@ def backup_restore(payload: BackupRequest) -> dict:
         return restore_encrypted_backup(Path(payload.backup_path))
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        # The restore hot-reload failed and the DB was rolled back to the
+        # pre-restore snapshot (see backup.py). The backend is still
+        # serving the pre-restore DB, but a restart is the safe recovery
+        # if anything is still inconsistent — say so explicitly.
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Restore failed: {exc}", "restart_required": True},
+        )
 
 
 class EmailDeleteRequest(BaseModel):

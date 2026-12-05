@@ -46,4 +46,15 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ confirm }),
   }),
+  listBackups: () => request('/backup'),
+  verifyBackup: (backupPath: string) => request('/backup/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ backup_path: backupPath }),
+  }),
+  restoreBackup: (backupPath: string) => request('/backup/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ backup_path: backupPath }),
+  }),
 }
