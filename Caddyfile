@@ -1,14 +1,7 @@
-{$ARCHIVE_DOMAIN:localhost} {
-    encode zstd gzip
-
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-    }
-
+# Shared routing for both sites: the localhost HTTPS site and the plain-HTTP
+# site used for Tailscale / LAN access. Keep them identical — a fix in one
+# place must apply to both.
+(archive-routes) {
     # Paths that are only ever API go straight to the backend, including
     # thumbnails and downloads (browsers request those as images/files,
     # and a download opened directly should return the file, not the SPA).
@@ -40,4 +33,39 @@
     handle {
         reverse_proxy frontend:80
     }
+}
+
+{$ARCHIVE_DOMAIN:localhost} {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
+
+    import archive-routes
+}
+
+# Plain HTTP on any host, for Tailscale (100.x.x.x or the MagicDNS name)
+# and home-LAN access. Caddy only knows "localhost" by default, so without
+# this a request to the Tailscale IP gets HTTPS with a certificate made
+# for "localhost" — the browser rejects it and there is no bypass.
+# Traffic here is still private: Tailscale encrypts it with WireGuard,
+# and on the LAN it never leaves your home network. Login needs
+# HTTPS_ONLY_COOKIES=false in .env, or the Secure cookie is never sent
+# over plain HTTP and login loops. No HSTS header here on purpose.
+:80 {
+    encode zstd gzip
+
+    header {
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
+
+    import archive-routes
 }
