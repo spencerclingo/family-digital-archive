@@ -208,6 +208,31 @@ test('search tag filter is a dropdown populated from GET /tags', async ({ page }
   expect(new URL(searchUrl).searchParams.get('tag')).toBe('Family')
 })
 
+test('search with only a tag filter runs without any text', async ({ page }) => {
+  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route('**/stats', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"total_emails":1,"total_attachments":0,"total_tags":0,"storage_bytes":0,"storage_human":"0.0 MB","last_sync":null}' }))
+  await page.route('**/sync/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"idle","started_at":null,"finished_at":null,"processed":0,"synced":0,"failed":0,"last_error":null,"last_sync":null,"highest_uid":101,"email_count":1,"attachment_count":0}' }))
+  await page.route(/\/emails\?page=1&per_page=10$/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"page":1,"per_page":10,"total":1,"emails":[{"id":101,"gmail_uid":"101","gmail_message_id":"<tag@example.com>","subject":"Tag me","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))
+  await page.route('**/tags', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"tags":[{"id":1,"name":"Family","email_count":3}]}' }))
+  let searchUrl = ''
+  await page.route(/\/search\?.*/, async route => {
+    searchUrl = route.request().url()
+    const params = new URL(searchUrl).searchParams
+    const tagged = params.get('tag') === 'Family'
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ query: params.get('q') || '', type: params.get('search_type'), email_total: tagged ? 1 : 0, emails: tagged ? [{ id: 101, gmail_uid: '101', gmail_message_id: '<tag@example.com>', subject: 'Tagged email', sender: 'sender@example.com', recipients: 'recipient@example.com', forwarded_by: null, date_sent: '2026-12-01T00:00:00Z', archived_date: '2026-12-01T00:00:00Z', folder: 'INBOX', attachment_count: 0, tags: ['Family'] }] : [], attachment_total: 0, attachments: [] }) })
+  })
+
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Search' }).click()
+  await page.getByLabel('Tag').selectOption('Family')
+  // No text typed at all — the search still runs on the filter alone.
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByText('Tagged email')).toBeVisible()
+  const params = new URL(searchUrl).searchParams
+  expect(params.get('tag')).toBe('Family')
+  expect(params.has('q')).toBe(false)
+})
+
 test('email view adds an existing tag and creates a new one', async ({ page }) => {
   await page.route(/\/auth\/session$/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
   await page.route('**/stats', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"total_emails":1,"total_attachments":0,"total_tags":0,"storage_bytes":0,"storage_human":"0.0 MB","last_sync":null}' }))

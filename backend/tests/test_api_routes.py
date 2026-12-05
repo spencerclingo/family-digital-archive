@@ -186,6 +186,68 @@ def test_search_returns_email_and_attachment(client: TestClient, tmp_path: Path)
     assert attachment_response.json().get("attachments", []) == []
 
 
+def test_search_without_query_filters_by_tag_and_date(client: TestClient, tmp_path: Path):
+    from app.database import engine
+    from app.models import Email, Tag
+
+    with Session(engine) as session:
+        tagged = Email(
+            gmail_uid="105",
+            gmail_message_id="<message-105@example.com>",
+            subject="Tagged email",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime(2026, 11, 15),
+            archived_date=datetime(2026, 11, 15),
+            folder="Inbox",
+            body_text="Tagged email body.",
+            body_html="<p>Tagged email body.</p>",
+            eml_path="/archive/emails/2026/11/test.eml.gz",
+            hash="dummyhash105",
+        )
+        untagged = Email(
+            gmail_uid="106",
+            gmail_message_id="<message-106@example.com>",
+            subject="Untagged email",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime(2026, 1, 10),
+            archived_date=datetime(2026, 1, 10),
+            folder="Inbox",
+            body_text="Untagged email body.",
+            body_html="<p>Untagged email body.</p>",
+            eml_path="/archive/emails/2026/01/test.eml.gz",
+            hash="dummyhash106",
+        )
+        session.add_all([tagged, untagged])
+        session.flush()
+        tag = Tag(name="Family")
+        tag.emails.append(tagged)
+        session.add(tag)
+        session.commit()
+
+    # No q at all is no longer a 422.
+    response = client.get("/search")
+    assert response.status_code == 200
+    assert response.json()["email_total"] == 2
+
+    # Tag filter only, no text.
+    response = client.get("/search", params={"tag": "Family"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email_total"] == 1
+    assert body["emails"][0]["subject"] == "Tagged email"
+
+    # Date range only, no text.
+    response = client.get("/search", params={"date_from": "2026-10-01T00:00:00", "date_to": "2026-12-01T00:00:00"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email_total"] == 1
+    assert body["emails"][0]["subject"] == "Tagged email"
+
+
 def test_stats_endpoint_reports_counts(client: TestClient, tmp_path: Path):
     from app.database import engine
     from app.models import Email, Attachment

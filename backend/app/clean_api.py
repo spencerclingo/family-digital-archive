@@ -186,7 +186,7 @@ def thumbnail_attachment(attachment_id: int, db: Session = Depends(get_db)):
 
 @router.get("/search")
 def search_archive(
-    q: str = Query(..., min_length=1),
+    q: str = Query(""),
     search_type: str = Query("all", pattern="^(all|email|attachment)$"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
@@ -198,9 +198,12 @@ def search_archive(
     db: Session = Depends(get_db),
 ) -> dict:
     result: dict[str, object] = {"query": q, "type": search_type}
+    has_text = bool(q and q.strip())
     if search_type in {"all", "email"}:
-        ids = search_email_ids(db, q)
-        builder = db.query(Email).filter(Email.deleted_at.is_(None)).filter(Email.id.in_(ids)) if ids else None
+        builder = db.query(Email).filter(Email.deleted_at.is_(None))
+        if has_text:
+            ids = search_email_ids(db, q)
+            builder = builder.filter(Email.id.in_(ids)) if ids else None
         if builder is not None:
             builder = apply_email_filters(builder, date_from=date_from, date_to=date_to, tag=tag, mime_type=mime_type)
             if has_attachments is not None:
@@ -211,9 +214,19 @@ def search_archive(
         result["email_total"] = builder.count() if builder is not None else 0
         result["emails"] = [serialize_email(item) for item in emails]
     if search_type in {"all", "attachment"}:
-        ids = search_attachment_ids(db, q)
-        builder = db.query(Attachment).join(Email).filter(Email.deleted_at.is_(None)).filter(Attachment.id.in_(ids)) if ids else None
+        builder = db.query(Attachment).join(Email).filter(Email.deleted_at.is_(None))
+        if has_text:
+            ids = search_attachment_ids(db, q)
+            builder = builder.filter(Attachment.id.in_(ids)) if ids else None
         if builder is not None:
+            # Filter attachments by their email's date/tags too, so the two
+            # result lists agree when only filters (no text) are given.
+            if date_from is not None:
+                builder = builder.filter(Email.date_sent >= to_utc_naive(date_from))
+            if date_to is not None:
+                builder = builder.filter(Email.date_sent <= to_utc_naive(date_to))
+            if tag:
+                builder = builder.filter(Email.tags.any(Tag.name.ilike(f"%{tag}%")))
             if mime_type:
                 builder = builder.filter(Attachment.mime_type.ilike(f"%{mime_type}%"))
             attachments = builder.order_by(Attachment.id.desc()).offset((page - 1) * per_page).limit(per_page).all()

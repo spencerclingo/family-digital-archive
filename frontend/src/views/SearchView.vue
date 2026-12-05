@@ -120,12 +120,14 @@ function formatSize(size: number) { return size < 1024 * 1024 ? `${Math.max(1, M
 function emailPageCount(total: number) { return Math.max(1, Math.ceil(total / perPage)) }
 
 async function runSearch() {
-  if (!query.value.trim()) return
+  // A search runs with text, with a filter, or both — but not with neither.
+  if (!query.value.trim() && !dateFrom.value && !dateTo.value && !tag.value.trim() && !mimeType.value.trim() && !hasAttachments.value) return
   window.clearTimeout(timer)
   loading.value = true
   error.value = ''
   const activePage = searchType.value === 'attachment' ? attachmentPage.value : emailPage.value
-  const params = new URLSearchParams({ q: query.value.trim(), search_type: searchType.value, page: String(activePage), per_page: String(perPage) })
+  const params = new URLSearchParams({ search_type: searchType.value, page: String(activePage), per_page: String(perPage) })
+  if (query.value.trim()) params.set('q', query.value.trim())
   if (dateFrom.value) params.set('date_from', new Date(`${dateFrom.value}T00:00:00`).toISOString())
   if (dateTo.value) params.set('date_to', new Date(`${dateTo.value}T23:59:59`).toISOString())
   if (tag.value.trim()) params.set('tag', tag.value.trim())
