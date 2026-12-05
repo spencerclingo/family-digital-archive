@@ -45,6 +45,16 @@
       <p v-if="restoreMessage" class="mt-3 text-sm text-slate-700">{{ restoreMessage }}</p>
     </section>
 
+    <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h2 class="font-bold text-slate-900">Attachments</h2>
+      <p class="mt-1 text-sm text-slate-500">Re-run thumbnails and OCR for attachments that are still pending — for example, an image that was skipped as an unsupported type. Attachments already processed are left alone.</p>
+      <div class="mt-4">
+        <button class="rounded bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40" :disabled="reprocessing" @click="reprocessAttachments">Reprocess attachments</button>
+      </div>
+      <p v-if="reprocessMessage" class="mt-3 text-sm text-slate-700">{{ reprocessMessage }}</p>
+      <p v-if="reprocessError" class="mt-3 text-sm text-red-700">{{ reprocessError }}</p>
+    </section>
+
     <section class="rounded-xl border border-red-200 bg-red-50 p-5">
       <h2 class="font-bold text-red-950">Danger Zone</h2>
       <p class="mt-2 text-sm text-red-800">Drop the local database and re-download the entire Inbox from Gmail.</p>
@@ -123,6 +133,9 @@ const restoreTarget = ref<BackupEntry | null>(null)
 const restoreMessage = ref('')
 const creatingBackup = ref(false)
 const backupMessage = ref('')
+const reprocessing = ref(false)
+const reprocessMessage = ref('')
+const reprocessError = ref('')
 const restoring = ref(false)
 const archive = useArchiveStore()
 
@@ -159,6 +172,23 @@ async function createBackup() {
     backupError.value = err instanceof Error ? `Backup failed: ${err.message}` : 'Backup failed.'
   } finally {
     creatingBackup.value = false
+  }
+}
+async function reprocessAttachments() {
+  reprocessing.value = true
+  reprocessError.value = ''
+  reprocessMessage.value = 'Reprocessing attachments…'
+  try {
+    const result = await api.reprocessAttachments() as { result?: { processed?: number } }
+    const processed = result.result?.processed ?? 0
+    reprocessMessage.value = processed === 0
+      ? 'No attachments needed reprocessing.'
+      : `Reprocessed ${processed} attachment${processed === 1 ? '' : 's'}.`
+  } catch (err) {
+    reprocessMessage.value = ''
+    reprocessError.value = err instanceof Error ? `Reprocessing failed: ${err.message}` : 'Reprocessing failed.'
+  } finally {
+    reprocessing.value = false
   }
 }
 async function verify(backup: BackupEntry) {

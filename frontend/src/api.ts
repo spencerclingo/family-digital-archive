@@ -29,6 +29,12 @@ export const api = {
   attachmentDetails: (id: number) => request(`/attachments/${id}/details`),
   search: (params: URLSearchParams) => request(`/search?${params}`),
   tags: () => request('/tags'),
+  createTag: (name: string, emailIds?: number[]) => request('/tags', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email_ids: emailIds ?? [] }),
+  }),
+  reprocessAttachments: () => request('/attachments/reprocess', { method: 'POST' }),
   trash: () => request('/emails/trash'),
   deleteEmail: (id: number) => request(`/emails/${id}`, {
     method: 'DELETE',

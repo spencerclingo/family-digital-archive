@@ -172,3 +172,73 @@ test('settings backup section creates a backup and refreshes the list', async ({
   await expect(page.getByText(created.name)).toHaveCount(2)
   expect(createRequests).toBe(1)
 })
+
+test('search tag filter is a dropdown populated from GET /tags', async ({ page }) => {
+  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route('**/tags', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"tags":[{"id":1,"name":"Family","email_count":3},{"id":2,"name":"Bills","email_count":1}]}' }))
+  let searchUrl = ''
+  await page.route(/\/search\?.*/, async route => {
+    searchUrl = route.request().url()
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{"query":"test","type":"email","email_total":0,"emails":[]}' })
+  })
+
+  await page.goto('/search')
+  const tagSelect = page.getByLabel('Tag')
+  await expect(tagSelect).toBeVisible()
+  await expect(tagSelect.locator('option', { hasText: 'Family (3)' })).toHaveCount(1)
+  await expect(tagSelect.locator('option', { hasText: 'Bills (1)' })).toHaveCount(1)
+
+  await tagSelect.selectOption('Family')
+  await page.getByRole('searchbox').fill('test')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByText('No matching emails.')).toBeVisible()
+  expect(new URL(searchUrl).searchParams.get('tag')).toBe('Family')
+})
+
+test('email view adds an existing tag and creates a new one', async ({ page }) => {
+  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  let appliedTags: string[] = []
+  const emailBody = () => JSON.stringify({ id: 101, gmail_uid: '101', gmail_message_id: '<tag@example.com>', subject: 'Tag me', sender: 'sender@example.com', recipients: 'recipient@example.com', forwarded_by: null, date_sent: '2026-12-01T00:00:00Z', archived_date: '2026-12-01T00:00:00Z', folder: 'INBOX', attachment_count: 0, tags: appliedTags, body_text: 'Hello', body_html: null, eml_path: '/archive/emails/101.eml.gz', hash: 'abc', attachments: [] })
+  await page.route('**/emails/101', route => route.fulfill({ status: 200, contentType: 'application/json', body: emailBody() }))
+  const createdTags: string[] = []
+  await page.route('**/tags', async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as { name: string; email_ids: number[] }
+      createdTags.push(body.name)
+      appliedTags = [...appliedTags, body.name]
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: createdTags.length, name: body.name, email_ids: body.email_ids }) })
+    } else {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"tags":[{"id":1,"name":"Family","email_count":0},{"id":2,"name":"Bills","email_count":0}]}' })
+    }
+  })
+
+  await page.goto('/emails/101')
+  await expect(page.getByText('Tag me')).toBeVisible()
+
+  await page.getByLabel('Add an existing tag').selectOption('Family')
+  await page.getByRole('button', { name: 'Add tag' }).click()
+  await expect(page.getByText('Added tag “Family”.')).toBeVisible()
+  await expect(page.getByText('Family', { exact: true })).toBeVisible()
+  expect(createdTags).toEqual(['Family'])
+
+  await page.getByLabel('New tag name').fill('Receipts')
+  await page.getByRole('button', { name: 'Create tag' }).click()
+  await expect(page.getByText('Added tag “Receipts”.')).toBeVisible()
+  expect(createdTags).toEqual(['Family', 'Receipts'])
+})
+
+test('settings reprocess attachments button reports how many were processed', async ({ page }) => {
+  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route('**/emails/trash', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"emails":[]}' }))
+  await page.route('**/backup', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"backups":[]}' }))
+  let reprocessRequests = 0
+  await page.route('**/attachments/reprocess', async route => {
+    reprocessRequests += 1
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok","result":{"processed":2}}' })
+  })
+
+  await page.goto('/settings')
+  await page.getByRole('button', { name: 'Reprocess attachments' }).click()
+  await expect(page.getByText('Reprocessed 2 attachments.')).toBeVisible()
+  expect(reprocessRequests).toBe(1)
+})
