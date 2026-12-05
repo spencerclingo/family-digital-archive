@@ -255,6 +255,21 @@ def create_tag(payload: TagCreateRequest, db: Session = Depends(get_db)) -> dict
     return {"id": tag.id, "name": tag.name, "email_ids": [email.id for email in tag.emails]}
 
 
+@router.delete("/emails/{email_id}/tags/{tag_name}")
+def remove_tag_from_email(email_id: int, tag_name: str, db: Session = Depends(get_db)) -> dict:
+    email = db.get(Email, email_id)
+    if not email or email.deleted_at is not None:
+        raise HTTPException(404, "Email not found")
+    tag = db.query(Tag).filter_by(name=tag_name).first()
+    if not tag or tag not in email.tags:
+        raise HTTPException(404, "Tag not found on this email")
+    email.tags.remove(tag)
+    db.commit()
+    # The tag itself is kept, so it stays available in GET /tags (with an
+    # updated email_count) even when no email still carries it.
+    return {"status": "removed", "id": email_id, "tag": tag.name, "tags": [t.name for t in email.tags]}
+
+
 @router.get("/sync/status")
 def sync_status(db: Session = Depends(get_db)) -> dict:
     state = get_sync_state()

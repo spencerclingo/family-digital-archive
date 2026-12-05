@@ -14,7 +14,10 @@
         <select v-model="searchType" class="rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="all">All results</option><option value="email">Emails</option><option value="attachment">Attachments</option></select>
         <input v-model="dateFrom" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="date" aria-label="Date from" />
         <input v-model="dateTo" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="date" aria-label="Date to" />
-        <input v-model="tag" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="text" placeholder="Tag" />
+        <select v-model="tag" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" aria-label="Tag">
+          <option value="">Any tag</option>
+          <option v-for="tagOption in tags" :key="tagOption.id" :value="tagOption.name">{{ tagOption.name }} ({{ tagOption.email_count }})</option>
+        </select>
         <input v-model="mimeType" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="text" placeholder="MIME type" />
       </div>
       <label class="mt-3 inline-flex items-center gap-2 text-sm text-slate-600"><input v-model="hasAttachments" type="checkbox" class="h-4 w-4 rounded border-slate-300" /> Has attachments</label>
@@ -82,15 +85,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
-import type { AttachmentSummary, EmailSummary, SearchResponse } from '../types'
+import type { AttachmentSummary, EmailSummary, SearchResponse, TagSummary } from '../types'
 
 const query = ref('')
 const searchType = ref<'all' | 'email' | 'attachment'>('all')
 const dateFrom = ref('')
 const dateTo = ref('')
 const tag = ref('')
+const tags = ref<TagSummary[]>([])
 const mimeType = ref('')
 const hasAttachments = ref(false)
 const searched = ref(false)
@@ -196,5 +200,12 @@ async function confirmTrash() {
 watch(query, () => {
   window.clearTimeout(timer)
   if (query.value.trim().length >= 2) timer = window.setTimeout(runSearch, 350)
+})
+
+onMounted(async () => {
+  try {
+    const result = await api.tags() as { tags: TagSummary[] }
+    tags.value = result.tags || []
+  } catch { tags.value = [] }
 })
 </script>

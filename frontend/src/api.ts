@@ -29,6 +29,13 @@ export const api = {
   attachmentDetails: (id: number) => request(`/attachments/${id}/details`),
   search: (params: URLSearchParams) => request(`/search?${params}`),
   tags: () => request('/tags'),
+  createTag: (name: string, emailIds?: number[]) => request('/tags', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email_ids: emailIds ?? [] }),
+  }),
+  removeTag: (emailId: number, tagName: string) => request(`/emails/${emailId}/tags/${encodeURIComponent(tagName)}`, { method: 'DELETE' }),
+  reprocessAttachments: () => request('/attachments/reprocess', { method: 'POST' }),
   trash: () => request('/emails/trash'),
   deleteEmail: (id: number) => request(`/emails/${id}`, {
     method: 'DELETE',
@@ -47,6 +54,7 @@ export const api = {
     body: JSON.stringify({ confirm }),
   }),
   listBackups: () => request('/backup'),
+  createBackup: () => request('/backup', { method: 'POST' }),
   verifyBackup: (backupPath: string) => request('/backup/verify', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

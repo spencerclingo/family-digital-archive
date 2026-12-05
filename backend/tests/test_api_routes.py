@@ -78,6 +78,50 @@ def test_create_tag_and_list_tags(client: TestClient):
     assert any(tag["name"] == "Taxes" for tag in tags)
 
 
+def test_remove_tag_from_email_keeps_tag(client: TestClient):
+    from app.database import engine
+
+    from app.models import Email
+
+    with Session(engine) as session:
+        email = Email(
+            gmail_uid="104",
+            gmail_message_id="<message-104@example.com>",
+            subject="Tagged email",
+            sender="sender@example.com",
+            recipients="recipient@example.com",
+            forwarded_by="",
+            date_sent=datetime.utcnow(),
+            archived_date=datetime.utcnow(),
+            folder="Inbox",
+            body_text="Tagged email body.",
+            body_html="<p>Tagged email body.</p>",
+            eml_path="/archive/emails/2026/08/test.eml.gz",
+            hash="dummyhash104",
+        )
+        session.add(email)
+        session.commit()
+        email_id = email.id
+
+    create_response = client.post("/tags", json={"name": "Family", "email_ids": [email_id]})
+    assert create_response.status_code == 200
+    assert client.get(f"/emails/{email_id}").json()["tags"] == ["Family"]
+
+    remove_response = client.delete(f"/emails/{email_id}/tags/Family")
+    assert remove_response.status_code == 200
+    assert remove_response.json()["status"] == "removed"
+    assert remove_response.json()["tags"] == []
+    assert client.get(f"/emails/{email_id}").json()["tags"] == []
+
+    # The tag itself is kept, so it stays in GET /tags with count 0.
+    tags = client.get("/tags").json()["tags"]
+    assert any(tag["name"] == "Family" and tag["email_count"] == 0 for tag in tags)
+
+    # Removing it again, and from a missing email, are both 404s.
+    assert client.delete(f"/emails/{email_id}/tags/Family").status_code == 404
+    assert client.delete("/emails/999999/tags/Family").status_code == 404
+
+
 def test_get_email_by_id(client: TestClient, tmp_path: Path):
     from app.database import engine
 

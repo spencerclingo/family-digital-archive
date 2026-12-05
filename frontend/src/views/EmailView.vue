@@ -8,7 +8,18 @@
         <div><dt class="text-slate-500">Date</dt><dd class="text-slate-800">{{ formatDate(email.date_sent) }}</dd></div>
         <div class="sm:col-span-2"><dt class="text-slate-500">Recipients</dt><dd class="text-slate-800">{{ email.recipients || '—' }}</dd></div>
       </dl>
-      <div v-if="email.tags.length" class="mt-4 flex flex-wrap gap-2"><span v-for="tag in email.tags" :key="tag" class="rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-800">{{ tag }}</span></div>
+      <div v-if="email.tags.length" class="mt-4 flex flex-wrap gap-2"><span v-for="tag in email.tags" :key="tag" class="inline-flex items-center gap-1 rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-800">{{ tag }}<button type="button" :aria-label="`Remove tag ${tag}`" title="Remove tag" class="rounded-full px-1 font-bold text-sky-700 hover:bg-sky-100 hover:text-sky-900" :disabled="tagBusy" @click="removeTag(tag)">×</button></span></div>
+      <div class="mt-4 flex flex-wrap items-center gap-2">
+        <select v-model="selectedTag" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" aria-label="Add an existing tag">
+          <option value="">Add an existing tag…</option>
+          <option v-for="tag in availableTags" :key="tag.id" :value="tag.name">{{ tag.name }} ({{ tag.email_count }})</option>
+        </select>
+        <button type="button" class="rounded border border-slate-300 px-3 py-2 text-sm font-semibold" :disabled="!selectedTag || tagBusy" @click="addSelectedTag">Add tag</button>
+        <input v-model="newTagName" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" type="text" placeholder="New tag name" aria-label="New tag name" />
+        <button type="button" class="rounded border border-slate-300 px-3 py-2 text-sm font-semibold" :disabled="!newTagName.trim() || tagBusy" @click="createNewTag">Create tag</button>
+      </div>
+      <p v-if="tagMessage" class="mt-2 text-sm text-slate-600">{{ tagMessage }}</p>
+      <p v-if="tagError" class="mt-2 text-sm text-red-700">{{ tagError }}</p>
       <a :href="apiUrl(`/emails/${email.id}/download`)" class="mt-5 inline-flex rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50" download>Download .eml.gz</a>
       <button type="button" class="mt-5 ml-3 inline-flex rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700" @click="showDelete=true">Delete</button>
     </header>
@@ -56,7 +67,7 @@
 import DOMPurify from 'dompurify'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, apiUrl } from '../api'
-import type { EmailDetail } from '../types'
+import type { EmailDetail, TagSummary } from '../types'
 
 const props = defineProps<{ id: string }>()
 const email = ref<EmailDetail | null>(null)
@@ -64,6 +75,14 @@ const loading = ref(true)
 const error = ref('')
 const showDelete = ref(false)
 const deleteConfirm = ref('')
+const allTags = ref<TagSummary[]>([])
+const selectedTag = ref('')
+const newTagName = ref('')
+const tagBusy = ref(false)
+const tagMessage = ref('')
+const tagError = ref('')
+
+const availableTags = computed(() => allTags.value.filter((tag) => !(email.value?.tags || []).includes(tag.name)))
 
 const safeHtml = computed(() => email.value?.body_html ? DOMPurify.sanitize(email.value.body_html, { FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed'], FORBID_ATTR: ['style'] }) : '')
 
@@ -77,6 +96,52 @@ async function load() {
   try { email.value = await api.email(Number(props.id)) as EmailDetail } catch (err) { error.value = err instanceof Error ? err.message : 'Email not found' } finally { loading.value = false }
 }
 
+async function loadTags() {
+  try {
+    const result = await api.tags() as { tags: TagSummary[] }
+    allTags.value = result.tags || []
+  } catch { allTags.value = [] }
+}
+
+async function addTag(name: string) {
+  if (!email.value || !name.trim() || tagBusy.value) return
+  tagBusy.value = true
+  tagError.value = ''
+  tagMessage.value = ''
+  try {
+    await api.createTag(name.trim(), [email.value.id])
+    tagMessage.value = `Added tag “${name.trim()}”.`
+    selectedTag.value = ''
+    newTagName.value = ''
+    await load()
+    await loadTags()
+  } catch (err) {
+    tagError.value = err instanceof Error ? `Could not add tag: ${err.message}` : 'Could not add tag.'
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+async function addSelectedTag() { await addTag(selectedTag.value) }
+async function createNewTag() { await addTag(newTagName.value) }
+
+async function removeTag(name: string) {
+  if (!email.value || tagBusy.value) return
+  tagBusy.value = true
+  tagError.value = ''
+  tagMessage.value = ''
+  try {
+    await api.removeTag(email.value.id, name)
+    tagMessage.value = `Removed tag “${name}”.`
+    await load()
+    await loadTags()
+  } catch (err) {
+    tagError.value = err instanceof Error ? `Could not remove tag: ${err.message}` : 'Could not remove tag.'
+  } finally {
+    tagBusy.value = false
+  }
+}
+
 async function deleteEmail() {
   if (!email.value || deleteConfirm.value !== 'DELETE') return
   await api.deleteEmail(email.value.id)
@@ -84,7 +149,10 @@ async function deleteEmail() {
   window.location.assign('/settings')
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  await loadTags()
+})
 watch(() => props.id, load)
 </script>
 
