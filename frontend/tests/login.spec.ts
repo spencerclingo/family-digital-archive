@@ -211,6 +211,11 @@ test('email view adds an existing tag and creates a new one', async ({ page }) =
       await route.fulfill({ status: 200, contentType: 'application/json', body: '{"tags":[{"id":1,"name":"Family","email_count":0},{"id":2,"name":"Bills","email_count":0}]}' })
     }
   })
+  await page.route(/\/emails\/101\/tags\//, async route => {
+    const name = decodeURIComponent(route.request().url().split('/tags/')[1])
+    appliedTags = appliedTags.filter((tag) => tag !== name)
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'removed', id: 101, tag: name, tags: appliedTags }) })
+  })
 
   await page.goto('/emails/101')
   await expect(page.getByText('Tag me')).toBeVisible()
@@ -225,6 +230,12 @@ test('email view adds an existing tag and creates a new one', async ({ page }) =
   await page.getByRole('button', { name: 'Create tag' }).click()
   await expect(page.getByText('Added tag “Receipts”.')).toBeVisible()
   expect(createdTags).toEqual(['Family', 'Receipts'])
+
+  await page.getByRole('button', { name: 'Remove tag Family' }).click()
+  await expect(page.getByText('Removed tag “Family”.')).toBeVisible()
+  await expect(page.getByText('Family', { exact: true })).toHaveCount(0)
+  // Family is offered again in the add-tag dropdown once it is removed.
+  await expect(page.getByLabel('Add an existing tag').locator('option', { hasText: 'Family (0)' })).toHaveCount(1)
 })
 
 test('settings reprocess attachments button reports how many were processed', async ({ page }) => {

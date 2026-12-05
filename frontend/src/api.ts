@@ -34,6 +34,7 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, email_ids: emailIds ?? [] }),
   }),
+  removeTag: (emailId: number, tagName: string) => request(`/emails/${emailId}/tags/${encodeURIComponent(tagName)}`, { method: 'DELETE' }),
   reprocessAttachments: () => request('/attachments/reprocess', { method: 'POST' }),
   trash: () => request('/emails/trash'),
   deleteEmail: (id: number) => request(`/emails/${id}`, {

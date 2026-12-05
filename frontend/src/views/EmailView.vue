@@ -8,7 +8,7 @@
         <div><dt class="text-slate-500">Date</dt><dd class="text-slate-800">{{ formatDate(email.date_sent) }}</dd></div>
         <div class="sm:col-span-2"><dt class="text-slate-500">Recipients</dt><dd class="text-slate-800">{{ email.recipients || '—' }}</dd></div>
       </dl>
-      <div v-if="email.tags.length" class="mt-4 flex flex-wrap gap-2"><span v-for="tag in email.tags" :key="tag" class="rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-800">{{ tag }}</span></div>
+      <div v-if="email.tags.length" class="mt-4 flex flex-wrap gap-2"><span v-for="tag in email.tags" :key="tag" class="inline-flex items-center gap-1 rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-800">{{ tag }}<button type="button" :aria-label="`Remove tag ${tag}`" title="Remove tag" class="rounded-full px-1 font-bold text-sky-700 hover:bg-sky-100 hover:text-sky-900" :disabled="tagBusy" @click="removeTag(tag)">×</button></span></div>
       <div class="mt-4 flex flex-wrap items-center gap-2">
         <select v-model="selectedTag" class="rounded-lg border border-slate-300 px-3 py-2 text-sm" aria-label="Add an existing tag">
           <option value="">Add an existing tag…</option>
@@ -124,6 +124,23 @@ async function addTag(name: string) {
 
 async function addSelectedTag() { await addTag(selectedTag.value) }
 async function createNewTag() { await addTag(newTagName.value) }
+
+async function removeTag(name: string) {
+  if (!email.value || tagBusy.value) return
+  tagBusy.value = true
+  tagError.value = ''
+  tagMessage.value = ''
+  try {
+    await api.removeTag(email.value.id, name)
+    tagMessage.value = `Removed tag “${name}”.`
+    await load()
+    await loadTags()
+  } catch (err) {
+    tagError.value = err instanceof Error ? `Could not remove tag: ${err.message}` : 'Could not remove tag.'
+  } finally {
+    tagBusy.value = false
+  }
+}
 
 async function deleteEmail() {
   if (!email.value || deleteConfirm.value !== 'DELETE') return
