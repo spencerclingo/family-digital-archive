@@ -9,11 +9,30 @@
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
     }
 
-    @api path /auth/* /emails /emails/* /attachments /attachments/* /search /search/* /sync /sync/* /stats /tags /tags/* /backup /backup/* /admin /admin/* /trash /trash/* /openapi.json /docs /docs/* /redoc
+    # Paths that are only ever API go straight to the backend, including
+    # thumbnails and downloads (browsers request those as images/files,
+    # and a download opened directly should return the file, not the SPA).
+    @api path /auth/* /sync/* /stats /tags/* /backup/* /admin/* /trash/* /openapi.json /docs/* /redoc /attachments/*/thumbnail /attachments/*/download /attachments/*/details
     handle @api {
         reverse_proxy backend:8000
     }
 
+    # /emails/:id, /attachments/:id and /search are both a page and an API
+    # path. Browser navigations send Accept: text/html while API calls send
+    # Accept: */*, so route HTML navigations to the frontend (SPA) here.
+    # Without this, refreshing an email page returns the backend JSON.
+    @pageNav header Accept text/html*
+    handle @pageNav {
+        reverse_proxy frontend:80
+    }
+
+    # API calls under the shared paths (Accept: */*, not text/html).
+    @apiFallback path /emails /emails/* /attachments /attachments/* /search /search/*
+    handle @apiFallback {
+        reverse_proxy backend:8000
+    }
+
+    # Everything else (pages, JS/CSS assets) goes to the frontend.
     handle {
         reverse_proxy frontend:80
     }
