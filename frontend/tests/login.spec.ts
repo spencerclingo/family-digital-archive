@@ -41,8 +41,8 @@ test('cancelling the reset modal sends no reset request', async ({ page }) => {
 test('dashboard trash cancellation sends no delete request', async ({ page }) => {
   await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
   await page.route('**/stats', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"total_emails":1,"total_attachments":0,"total_tags":0,"storage_bytes":0,"storage_human":"0.0 MB","last_sync":null}' }))
-  await page.route('**/sync/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"idle","started_at":null,"finished_at":null,"processed":0,"synced":0,"failed":0,"last_error":null,"last_sync":null,"highest_uid":1,"email_count":1,"attachment_count":0}' }))
-  await page.route('**/emails?page=1&per_page=10', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"page":1,"per_page":10,"total":1,"emails":[{"id":101,"gmail_uid":"101","gmail_message_id":"<trash@example.com>","subject":"Trash me","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))
+  await page.route('**/sync/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"idle","started_at":null,"finished_at":null,"processed":0,"synced":0,"failed":0,"last_error":null,"last_sync":null,"highest_uid":101,"email_count":1,"attachment_count":0}' }))
+  await page.route('**/emails*', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"page":1,"per_page":10,"total":1,"emails":[{"id":101,"gmail_uid":"101","gmail_message_id":"<tag@example.com>","subject":"Tag me","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))
 
   let deleteRequests = 0
   await page.route('**/emails/101', async route => {
@@ -108,6 +108,7 @@ test('search trash cancellation sends no delete request', async ({ page }) => {
 
   await page.goto('/')
   await page.getByRole('link', { name: 'Search' }).click()
+  await expect(page).toHaveURL(/\/search$/)
   await page.getByRole('searchbox').fill('Trash')
   await page.waitForTimeout(500)
   await page.getByRole('button', { name: 'Trash' }).click()
@@ -188,7 +189,8 @@ test('search tag filter is a dropdown populated from GET /tags', async ({ page }
     await route.fulfill({ status: 200, contentType: 'application/json', body: '{"query":"test","type":"email","email_total":0,"emails":[]}' })
   })
 
-  await page.goto('/search')
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Search' }).click()
   const tagSelect = page.getByLabel('Tag')
   await expect(tagSelect).toBeVisible()
   await expect(tagSelect.locator('option', { hasText: 'Family (3)' })).toHaveCount(1)
@@ -202,7 +204,11 @@ test('search tag filter is a dropdown populated from GET /tags', async ({ page }
 })
 
 test('email view adds an existing tag and creates a new one', async ({ page }) => {
-  await page.route('**/auth/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route(/\/auth\/session$/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":true}' }))
+  await page.route('**/stats', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"total_emails":1,"total_attachments":0,"total_tags":0,"storage_bytes":0,"storage_human":"0.0 MB","last_sync":null}' }))
+  await page.route('**/sync/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"idle","started_at":null,"finished_at":null,"processed":0,"synced":0,"failed":0,"last_error":null,"last_sync":null,"highest_uid":101,"email_count":1,"attachment_count":0}' }))
+  await page.route(/\/emails\?page=1&per_page=10$/, route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"page":1,"per_page":10,"total":1,"emails":[{"id":101,"gmail_uid":"101","gmail_message_id":"<tag@example.com>","subject":"Tag me","sender":"sender@example.com","recipients":"recipient@example.com","forwarded_by":null,"date_sent":"2026-12-01T00:00:00Z","archived_date":"2026-12-01T00:00:00Z","folder":"INBOX","attachment_count":0,"tags":[]}]}' }))
+
   let appliedTags: string[] = []
   const emailBody = () => JSON.stringify({ id: 101, gmail_uid: '101', gmail_message_id: '<tag@example.com>', subject: 'Tag me', sender: 'sender@example.com', recipients: 'recipient@example.com', forwarded_by: null, date_sent: '2026-12-01T00:00:00Z', archived_date: '2026-12-01T00:00:00Z', folder: 'INBOX', attachment_count: 0, tags: appliedTags, body_text: 'Hello', body_html: null, eml_path: '/archive/emails/101.eml.gz', hash: 'abc', attachments: [] })
   await page.route('**/emails/101', route => route.fulfill({ status: 200, contentType: 'application/json', body: emailBody() }))
@@ -223,7 +229,8 @@ test('email view adds an existing tag and creates a new one', async ({ page }) =
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'removed', id: 101, tag: name, tags: appliedTags }) })
   })
 
-  await page.goto('/emails/101')
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Tag me' }).click()
   await expect(page.getByText('Tag me')).toBeVisible()
 
   await page.getByLabel('Add an existing tag').selectOption('Family')
