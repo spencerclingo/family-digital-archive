@@ -1,5 +1,6 @@
 services:
   backend:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -17,6 +18,7 @@ services:
       - "8000"
 
   frontend:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: frontend/Dockerfile
@@ -25,12 +27,13 @@ services:
       - "80"
 
   proxy:
+    restart: unless-stopped
     image: caddy:2.10-alpine
     container_name: family-archive-proxy
     env_file:
       - .env
     ports:
-      - "80:80"
+      - "8081:80"
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
